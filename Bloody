@@ -1,747 +1,326 @@
--- SIMPLE HUB | AUTO BLOCK ONLY
--- Standalone Auto Block using Duck Hub-style box checks, sound cues,
--- animation-name cues, and killer AbilityLastUsed attributes.
+-- SIMPLE HUB | Forsaken | WindUI front-end + Duck Hub / SkidSaken detection IDs
+-- Built from the user's supplied SkidSaken v1.7 and Duck Hub deobfuscated files.
+-- Run in a supported Luau executor. Live-game behavior still needs in-game testing.
 
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Debris = game:GetService("Debris")
-local Stats = game:GetService("Stats")
 local LocalPlayer = Players.LocalPlayer
 
-local SharedEnv = _G
-pcall(function()
-    if type(getgenv) == "function" then
-        local env = getgenv()
-        if type(env) == "table" then SharedEnv = env end
-    end
-end)
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+local Window = WindUI:CreateWindow({
+    Title = "SIMPLE HUB", Author = "Forsaken", Icon = "shield-check",
+    Theme = "Dark", Acrylic = true, Transparent = true,
+})
 
--- Stop an older copy before creating a new one.
-pcall(function()
-    local old = SharedEnv.SimpleHubAutoBlock
-    if type(old) == "table" and type(old.Stop) == "function" then
-        old.Stop()
-    end
-end)
-
-local CONFIG = {
-    BoxWidth = 8,
-    BoxHeight = 7,
-    BoxDepth = 12,
-    BoxDistance = 0.01,
-    BoxTransparency = 0.52,
-    BoxVisibleTime = 0.40,
-    MaxCueRange = 42,
-    TriggerDebounce = 0.12,
-    BoxScanInterval = 0.025,
-}
+local TabESP = Window:Tab({Title="ESP", Icon="eye"})
+local TabStamina = Window:Tab({Title="Stamina", Icon="activity"})
+local TabAB = Window:Tab({Title="Auto Block", Icon="shield-check"})
+local TabOther = Window:Tab({Title="Other stuff", Icon="sliders-horizontal"})
 
 local State = {
-    Enabled = false,
-    Connections = {},
-    KillerStates = setmetatable({}, { __mode = "k" }),
-    SeenSounds = setmetatable({}, { __mode = "k" }),
-    Folder = nil,
-    FolderConnection = nil,
-    Remote = nil,
-    LastRemoteSearch = 0,
-    LastScan = 0,
-    Overlap = OverlapParams.new(),
-}
-State.Overlap.FilterType = Enum.RaycastFilterType.Include
-State.Overlap.MaxParts = 64
-
-local WATCHED_KILLERS = {
-    "slasher",
-    "c00lkid",
-    "c00lkidd",
-    "1x1x1x1",
-    "noli",
-    "guest666",
-    "nosferatu",
-    "nos",
-    "azure",
+    AutoBlock = false, DuckSound = true, SkidAnim = true, DuckBox = true,
+    BoxWidth = 8, BoxHeight = 7, BoxDepth = 12, BoxOffset = 0.01,
+    BoxLife = 0.40, BoxTransparency = 0.50, BoxColor = Color3.fromRGB(0,255,0),
+    ShowKillerESP = false, ShowSurvivorESP = false,
+    InfiniteStamina = false, CustomStamina = false, MaxStamina = 100,
+    StaminaGain = 10, StaminaLoss = 5, SprintSpeed = 16,
+    AimPunch = false, AimPunchRange = 40,
 }
 
-local ATTACK_CUES = {
-    "carving slash",
-    "eviscerate",
-    "perforating",
-    "lacerate",
-    "stab",
-    "slash",
-    "tab",
-}
-
--- Duck Hub's attack sound IDs from the supplied deobfuscated file.
+-- Duck Hub attack sound IDs from the supplied deobfuscated file.
 local DUCK_SOUND_IDS = {
-    ["119583605486352"] = true, ["94317217837143"] = true,
-    ["105840448036441"] = true, ["99215225043220"] = true,
-    ["108907358619313"] = true, ["107444859834748"] = true,
-    ["124903763333174"] = true, ["123835423223220"] = true,
-    ["112809109188560"] = true, ["123923371062204"] = true,
-    ["137809737339569"] = true, ["131123355704017"] = true,
-    ["98675142200448"] = true, ["109246041199659"] = true,
-    ["140242176732868"] = true, ["105204810054381"] = true,
-    ["80516583309685"] = true, ["128195973631079"] = true,
-    ["84307400688050"] = true, ["98733709078792"] = true,
-    ["124234993291213"] = true, ["82221759983649"] = true,
-    ["75330693422988"] = true, ["117173212095661"] = true,
-    ["74809026448465"] = true, ["119942598489800"] = true,
-    ["88589682639517"] = true, ["121954639447247"] = true,
-    ["128856426573270"] = true, ["85853080745515"] = true,
-    ["109348678063422"] = true, ["80540530406270"] = true,
-    ["131406927389838"] = true, ["128367348686124"] = true,
-    ["89004992452376"] = true, ["108610718831698"] = true,
-    ["109570290393196"] = true, ["96594507550917"] = true,
-    ["125213046326879"] = true, ["79980897195554"] = true,
-    ["93299090238530"] = true, ["138547840635558"] = true,
-    ["119664480754070"] = true, ["104910828105172"] = true,
-    ["116581754553533"] = true, ["92869747208256"] = true,
-    ["114742322778642"] = true, ["70739368096233"] = true,
-    ["96117920303138"] = true, ["135319730390518"] = true,
-    ["98742773509325"] = true, ["74842815979546"] = true,
-    ["127557531826290"] = true, ["108651070773439"] = true,
-    ["105516183226360"] = true, ["113413858159336"] = true,
-    ["105658601731267"] = true, ["84116622032112"] = true,
-    ["73662192846371"] = true, ["133709029886490"] = true,
-    ["79612713897495"] = true, ["94632255644411"] = true,
-    ["71805956520207"] = true, ["139996647355899"] = true,
-    ["77649238882198"] = true, ["115678417928765"] = true,
-    ["118562842802948"] = true, ["132581672170205"] = true,
+    ["132298811847315"]=true, ["81114852524420"]=true,
+    ["123825742002486"]=true, ["116616310968045"]=true,
+    ["102808968188291"] =true, ["117828699507982"] =true,
+    ["125854302746190"] =true, ["18568553101"] =true,
+    ["95135835034592"] =true, ["135209101640984"] =true,
+    ["91165993312513"] =true, ["82772022662025"] =true,
 }
 
-local function addConnection(connection)
-    if connection then
-        table.insert(State.Connections, connection)
-    end
-    return connection
-end
+-- SkidSaken v1.7 animation IDs from the supplied file's HDT_ANIMS table.
+local SKID_ANIM_IDS = {
+    ["72722244508749"]=true, ["96959123077498"]=true,
+    ["95802026624883"]=true, ["140671644163156"]=true,
+    ["100926346851492"]=true,
+}
 
-local function findRemote()
+local function getKillerFolder()
+    local folder = Workspace:FindFirstChild("Players")
+    return folder and folder:FindFirstChild("Killers")
+end
+local function getMyRoot()
+    local char = LocalPlayer.Character
+    return char and char:FindFirstChild("HumanoidRootPart")
+end
+local function isKiller()
+    local char = LocalPlayer.Character
+    if not char then return false end
+    local ok, result = pcall(function()
+        local state = char:GetAttribute("IsKiller")
+        return state == true
+    end)
+    return ok and result
+end
+local function getRemote()
+    -- Prefer SkidSaken's existing remote global if its full core was loaded first.
+    local env = _G
+    pcall(function() if type(getgenv)=="function" then env=getgenv() end end)
+    if typeof(env.AB_RemoteEvent)=="Instance" then return env.AB_RemoteEvent end
     local modules = ReplicatedStorage:FindFirstChild("Modules")
     local network = modules and modules:FindFirstChild("Network")
-    local nestedNetwork = network and network:FindFirstChild("Network")
-    local remote = nestedNetwork and nestedNetwork:FindFirstChild("RemoteEvent")
-    if remote and remote:IsA("RemoteEvent") then
-        return remote
-    end
-
-    -- Use the exact helper path exposed by the supplied SkidSaken source if present.
-    local helper = SharedEnv.GetGHNetworkObjects or _G.GetGHNetworkObjects
-    if type(helper) == "function" then
-        local ok, result = pcall(helper)
-        if ok and typeof(result) == "Instance" and result:IsA("RemoteEvent") then
-            return result
-        end
-    end
-    return nil
+    local nested = network and network:FindFirstChild("Network")
+    return nested and nested:FindFirstChild("RemoteEvent")
 end
-
-local function getRemote()
-    if State.Remote and State.Remote.Parent then
-        return State.Remote
-    end
-    local now = os.clock()
-    if now - State.LastRemoteSearch < 0.5 then
-        return nil
-    end
-    State.LastRemoteSearch = now
-    State.Remote = findRemote()
-    return State.Remote
-end
-
-local function getAbilityName()
-    local settings = SharedEnv.Settings or _G.Settings
-    if type(settings) == "table" and settings.RectangleABMode == "007n7" then
-        return "Clone"
-    end
-    local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
-    if playerGui then
-        local hasClone = false
-        local hasBlock = false
-        for _, item in ipairs(playerGui:GetDescendants()) do
-            if item:IsA("GuiButton") then
-                local name = string.lower(item.Name)
-                if name == "clone" then hasClone = true end
-                if name == "block" then hasBlock = true end
-            end
-        end
-        if hasClone and not hasBlock then return "Clone" end
-    end
-    return "Block"
-end
-
 local function fireBlock()
     local remote = getRemote()
-    if not remote then
+    if not remote then return false end
+    local payload
+    if buffer and buffer.fromstring then
+        payload = {buffer.fromstring("\003\005\000\000\000Block")}
+    else
         return false
     end
-    local abilityName = getAbilityName()
-    local ok = pcall(function()
-        local abilityBuffer = buffer.fromstring("\003\005\000\000\000" .. abilityName)
-        remote:FireServer("UseActorAbility", { abilityBuffer })
-    end)
+    local ok = pcall(function() remote:FireServer("UseActorAbility", payload) end)
+    if not ok then
+        ok = pcall(function() remote:FireServer(unpack({"UseActorAbility", payload})) end)
+    end
     return ok
 end
 
-local function getKillersFolder()
-    local playersFolder = Workspace:FindFirstChild("Players")
-    return playersFolder and playersFolder:FindFirstChild("Killers") or nil
+local lastBlock = 0
+local function tryBlock()
+    if not State.AutoBlock or isKiller() then return end
+    if os.clock() - lastBlock < 0.22 then return end
+    lastBlock = os.clock()
+    fireBlock()
 end
 
-local function getRoot(model)
-    if not model then return nil end
-    return model:FindFirstChild("HumanoidRootPart")
-        or model:FindFirstChild("RootPart")
-        or model.PrimaryPart
-end
-
-local function normalize(value)
-    return string.lower(tostring(value or "")):gsub("[^%w]", "")
-end
-
-local function killerIdentity(model)
-    local names = { model.Name }
-    local humanoid = model:FindFirstChildOfClass("Humanoid")
-    if humanoid then
-        table.insert(names, humanoid.DisplayName)
-    end
-    for _, attributeName in ipairs({ "ActorName", "CharacterName", "KillerName", "DisplayName" }) do
-        local value = model:GetAttribute(attributeName)
-        if type(value) == "string" then
-            table.insert(names, value)
-        end
-    end
-    return table.concat(names, " ")
-end
-
-local function isWatchedKiller(model)
-    if not model or not model:IsA("Model") then return false end
-    local identity = normalize(killerIdentity(model))
-    for _, wanted in ipairs(WATCHED_KILLERS) do
-        if string.find(identity, wanted, 1, true) then
-            return true
-        end
-    end
-    return false
-end
-
-local function getKillerFromInstance(instance)
-    local folder = getKillersFolder()
-    local cursor = instance
-    while cursor and cursor ~= folder do
-        if cursor:IsA("Model") and isWatchedKiller(cursor) then
-            return cursor
-        end
-        cursor = cursor.Parent
-    end
-    return nil
-end
-
-local function getLocalParts()
-    local character = LocalPlayer.Character
-    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    local root = character and character:FindFirstChild("HumanoidRootPart")
-    if not character or not humanoid or humanoid.Health <= 0 or not root then
-        return nil, nil, nil
-    end
-    return character, humanoid, root
-end
-
-local function isLocalPlayerKiller()
-    local state = SharedEnv.KillerState or _G.KillerState
-    if type(state) == "table" and state.isKiller == true then
-        return true
-    end
-    local helper = SharedEnv.IsLocalPlayerKiller or _G.IsLocalPlayerKiller
-    if type(helper) == "function" then
-        local ok, result = pcall(helper)
-        if ok and result == true then return true end
-    end
-    local folder = getKillersFolder()
-    local character = LocalPlayer.Character
-    return folder ~= nil and character ~= nil and character:IsDescendantOf(folder)
-end
-
-local function pingSeconds()
-    local ping = 0.08
-    pcall(function()
-        ping = Stats.Network.ServerStatsItem["Data Ping"]:GetValue() / 1000
-    end)
-    return math.clamp(tonumber(ping) or 0.08, 0, 0.60)
-end
-
-local function getBoxCFrame(root)
-    return root.CFrame * CFrame.new(0, 0, -(CONFIG.BoxDepth / 2) - CONFIG.BoxDistance)
-end
-
-local function getState(killer)
-    local state = State.KillerStates[killer]
-    if not state then
-        state = {
-            LastBlock = 0,
-            BoxEntered = false,
-            LastAbility = killer:GetAttribute("AbilityLastUsed"),
-            LastUsed = tonumber(killer:GetAttribute("AbilitiesUsed")) or 0,
-            SkipNextAbility = false,
-            Box = nil,
-            Animator = nil,
-            Tracked = false,
-        }
-        State.KillerStates[killer] = state
-    end
-    return state
-end
-
-local function showBox(killerRoot, red)
-    if not killerRoot or not killerRoot.Parent then return end
-    local part = Instance.new("Part")
-    part.Name = "SimpleHub_AutoBlockBox"
-    part.Size = Vector3.new(CONFIG.BoxWidth, CONFIG.BoxHeight, CONFIG.BoxDepth)
-    part.CFrame = getBoxCFrame(killerRoot)
-    part.Color = red and Color3.fromRGB(255, 65, 65) or Color3.fromRGB(70, 230, 135)
-    part.Transparency = CONFIG.BoxTransparency
-    part.Material = Enum.Material.Neon
-    part.Anchored = true
-    part.CanCollide = false
-    part.CanTouch = false
-    part.CanQuery = false
-    part.CastShadow = false
-    part.Parent = Workspace
-    Debris:AddItem(part, CONFIG.BoxVisibleTime)
-end
-
-local function withinCueRange(killerRoot)
-    local _, _, localRoot = getLocalParts()
-    if not localRoot or not killerRoot then return false end
-    return (localRoot.Position - killerRoot.Position).Magnitude <= CONFIG.MaxCueRange
-end
-
-local function requestBlock(killer, reason)
-    if not State.Enabled or not killer or not killer.Parent or isLocalPlayerKiller() then
-        return false
-    end
-    if not isWatchedKiller(killer) then
-        return false
-    end
-    local killerRoot = getRoot(killer)
-    if not killerRoot or not withinCueRange(killerRoot) then
-        return false
-    end
-
-    local state = getState(killer)
-    local now = os.clock()
-    if now - state.LastBlock < CONFIG.TriggerDebounce then
-        return false
-    end
-    state.LastBlock = now
-
-    local fired = fireBlock()
-    if fired then
-        showBox(killerRoot, true)
-    end
-    return fired
-end
-
-local function matchesCue(text)
-    local lowered = string.lower(tostring(text or ""))
-    if lowered == "" then return false end
-    for _, cue in ipairs(ATTACK_CUES) do
-        if cue == "tab" then
-            local cleaned = " " .. lowered:gsub("[^%w]+", " ") .. " "
-            if string.find(cleaned, " tab ", 1, true) then return true end
-        elseif string.find(lowered, cue, 1, true) then
-            return true
-        end
-    end
-    return false
-end
-
-local function soundMatches(sound, killer)
-    if not sound then return false end
-    local id = string.match(tostring(sound.SoundId or ""), "%d+$")
-    local names = {}
-    local cursor = sound
-    while cursor and cursor ~= killer do
-        table.insert(names, cursor.Name)
-        cursor = cursor.Parent
-    end
-    local nameMatch = matchesCue(table.concat(names, " "))
-    return nameMatch or (id ~= nil and DUCK_SOUND_IDS[id] == true)
-end
-
-local function handleSound(sound)
-    if not State.Enabled or not sound or not sound:IsA("Sound") then return end
-    local killer = getKillerFromInstance(sound)
-    if not killer or not soundMatches(sound, killer) then return end
-    requestBlock(killer, "sound")
-end
-
-local function attachSound(sound)
-    if not sound or not sound:IsA("Sound") or State.SeenSounds[sound] then return end
-    State.SeenSounds[sound] = true
-
-    local function check()
-        if sound.IsPlaying then
-            handleSound(sound)
-        end
-    end
-
-    pcall(function()
-        addConnection(sound.Played:Connect(function()
-            handleSound(sound)
-        end))
-    end)
-    pcall(function()
-        addConnection(sound.Resumed:Connect(function()
-            handleSound(sound)
-        end))
-    end)
-    pcall(function()
-        addConnection(sound:GetPropertyChangedSignal("Playing"):Connect(check))
-    end)
-    pcall(function()
-        addConnection(sound:GetPropertyChangedSignal("SoundId"):Connect(function()
-            if sound.IsPlaying then handleSound(sound) end
-        end))
-    end)
-    if sound.IsPlaying then
-        handleSound(sound)
-    end
-end
-
-local function attachAnimator(killer)
-    local state = getState(killer)
-    local humanoid = killer:FindFirstChildOfClass("Humanoid")
-    local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
-    if not animator or state.Animator == animator then return end
-    state.Animator = animator
-
-    local ok, connection = pcall(function()
-        return animator.AnimationPlayed:Connect(function(track)
-            if not State.Enabled then return end
-            local animation = track and track.Animation
-            local cueText = tostring(track and track.Name or "")
-                .. " " .. tostring(animation and animation.Name or "")
-            if matchesCue(cueText) then
-                requestBlock(killer, "animation")
-            end
-        end)
-    end)
-    if ok then addConnection(connection) end
-end
-
-local function trackKiller(killer)
-    if not killer or not killer:IsA("Model") or not isWatchedKiller(killer) then return end
-    local state = getState(killer)
-    attachAnimator(killer)
-    if state.Tracked then return end
-    state.Tracked = true
-
-    for _, descendant in ipairs(killer:GetDescendants()) do
-        if descendant:IsA("Sound") then
-            attachSound(descendant)
-        end
-    end
-
-    addConnection(killer.DescendantAdded:Connect(function(descendant)
-        if not State.Enabled then return end
-        if descendant:IsA("Sound") then
-            attachSound(descendant)
-        elseif descendant:IsA("Animator") or descendant:IsA("Humanoid") then
-            task.defer(function()
-                if State.Enabled and killer.Parent then attachAnimator(killer) end
-            end)
-        end
-    end))
-end
-
-local function scanBox(killer)
-    local character, _, localRoot = getLocalParts()
-    local killerRoot = getRoot(killer)
-    if not character or not localRoot or not killerRoot then return end
-
-    local estimatedLead = pingSeconds() * 22
-    local maxRange = CONFIG.BoxDepth + CONFIG.BoxDistance + 3 + estimatedLead
-    if (localRoot.Position - killerRoot.Position).Magnitude > maxRange then
-        local state = getState(killer)
-        state.BoxEntered = false
-        if state.Box and state.Box.Parent then state.Box.Color = Color3.fromRGB(70, 230, 135) end
-        return
-    end
-
-    State.Overlap.FilterDescendantsInstances = { character }
-    local success, parts = pcall(function()
-        return Workspace:GetPartBoundsInBox(
-            getBoxCFrame(killerRoot),
-            Vector3.new(CONFIG.BoxWidth, CONFIG.BoxHeight, CONFIG.BoxDepth),
-            State.Overlap
-        )
-    end)
-    if not success then return end
-
-    local inside = false
-    for _, part in ipairs(parts) do
-        if part and part:IsDescendantOf(character) then
-            inside = true
-            break
-        end
-    end
-
-    -- Position-space fallback keeps the box check reliable when a character
-    -- limb is temporarily non-queryable on a client frame.
-    if not inside then
-        local localPosition = getBoxCFrame(killerRoot):PointToObjectSpace(localRoot.Position)
-        inside = math.abs(localPosition.X) <= (CONFIG.BoxWidth / 2) + 1.25
-            and math.abs(localPosition.Y) <= (CONFIG.BoxHeight / 2) + 2.0
-            and math.abs(localPosition.Z) <= (CONFIG.BoxDepth / 2) + 1.25
-    end
-
-    local state = getState(killer)
-    if state.Box and state.Box.Parent then
-        state.Box.CFrame = getBoxCFrame(killerRoot)
-        state.Box.Color = inside and Color3.fromRGB(255, 65, 65) or Color3.fromRGB(70, 230, 135)
-    end
-
-    if inside and not state.BoxEntered then
-        local fired = requestBlock(killer, "duck-box")
-        local recentlyAttempted = os.clock() - state.LastBlock < CONFIG.TriggerDebounce
-        if fired or recentlyAttempted then
-            state.BoxEntered = true
-        end
-    elseif not inside then
-        state.BoxEntered = false
-    end
-end
-
-local function scanAbilityAttributes(killer)
-    local state = getState(killer)
-    local abilityLastUsed = killer:GetAttribute("AbilityLastUsed")
-    local abilitiesUsed = tonumber(killer:GetAttribute("AbilitiesUsed")) or 0
-
-    if abilitiesUsed > state.LastUsed then
-        state.SkipNextAbility = true
-    end
-
-    if abilityLastUsed ~= nil and state.LastAbility ~= nil and abilityLastUsed ~= state.LastAbility then
-        if state.SkipNextAbility then
-            state.SkipNextAbility = false
-        else
-            requestBlock(killer, "ability-attribute")
-        end
-    end
-
-    state.LastAbility = abilityLastUsed
-    state.LastUsed = abilitiesUsed
-end
-
-local function makeBox(killer)
-    local root = getRoot(killer)
+local activeBoxes = {}
+local function makeDuckBox(killer)
+    if not State.DuckBox or not killer or not killer.Parent then return end
+    local root = killer:FindFirstChild("HumanoidRootPart") or killer:FindFirstChild("RootPart")
     if not root then return end
-    local state = getState(killer)
-    if state.Box and state.Box.Parent then return end
-
+    local size = Vector3.new(State.BoxWidth, State.BoxHeight, State.BoxDepth)
+    local zOffset = -(State.BoxDepth / 2) - State.BoxOffset
     local box = Instance.new("Part")
-    box.Name = "SimpleHub_AutoBlockBox"
-    box.Size = Vector3.new(CONFIG.BoxWidth, CONFIG.BoxHeight, CONFIG.BoxDepth)
-    box.CFrame = getBoxCFrame(root)
-    box.Color = Color3.fromRGB(70, 230, 135)
-    box.Transparency = CONFIG.BoxTransparency
+    box.Name = "SimpleHub_DuckBox"
+    box.Size = size
+    box.Color = State.BoxColor
+    box.Transparency = State.BoxTransparency
     box.Material = Enum.Material.Neon
     box.Anchored = true
     box.CanCollide = false
     box.CanTouch = false
     box.CanQuery = false
     box.CastShadow = false
+    box.CFrame = root.CFrame * CFrame.new(0,0,zOffset)
     box.Parent = Workspace
-    state.Box = box
-end
-
-local function updateFolder()
-    local folder = getKillersFolder()
-    if folder == State.Folder then return end
-
-    if State.FolderConnection then
-        pcall(function() State.FolderConnection:Disconnect() end)
-        State.FolderConnection = nil
-    end
-    State.Folder = folder
-
-    if folder then
-        State.FolderConnection = folder.ChildAdded:Connect(function(child)
-            task.defer(function()
-                if State.Enabled then trackKiller(child); makeBox(child) end
-            end)
-        end)
-        addConnection(State.FolderConnection)
-        addConnection(folder.ChildRemoved:Connect(function(child)
-            local state = State.KillerStates[child]
-            if state and state.Box then
-                pcall(function() state.Box:Destroy() end)
-                state.Box = nil
-            end
-            State.KillerStates[child] = nil
-        end))
-        for _, killer in ipairs(folder:GetChildren()) do
-            trackKiller(killer)
-            makeBox(killer)
+    local born = os.clock()
+    local conn
+    conn = RunService.RenderStepped:Connect(function()
+        if not box.Parent or not root.Parent or os.clock()-born >= State.BoxLife then
+            if conn then conn:Disconnect() end
+            if box.Parent then box:Destroy() end
+            return
         end
-    end
-end
-
-local function stop()
-    State.Enabled = false
-    if State.FolderConnection then
-        pcall(function() State.FolderConnection:Disconnect() end)
-        State.FolderConnection = nil
-    end
-    for _, connection in ipairs(State.Connections) do
-        pcall(function() connection:Disconnect() end)
-    end
-    State.Connections = {}
-    for killer, state in pairs(State.KillerStates) do
-        if state.Box then pcall(function() state.Box:Destroy() end) end
-        State.KillerStates[killer] = nil
-    end
-    State.SeenSounds = setmetatable({}, { __mode = "k" })
-    State.KillerStates = setmetatable({}, { __mode = "k" })
-    State.Folder = nil
-end
-
-local function start()
-    if State.Enabled then return true end
-    State.Enabled = true
-    State.Connections = {}
-    State.KillerStates = setmetatable({}, { __mode = "k" })
-    State.SeenSounds = setmetatable({}, { __mode = "k" })
-    State.Folder = nil
-    State.Remote = findRemote()
-    State.LastScan = 0
-    updateFolder()
-
-    addConnection(Workspace.DescendantAdded:Connect(function(descendant)
-        if not State.Enabled then return end
-        if descendant:IsA("Sound") then
-            attachSound(descendant)
-        elseif descendant:IsA("Model") then
-            if isWatchedKiller(descendant) then
-                trackKiller(descendant)
-                makeBox(descendant)
-            end
-        end
-    end))
-
-    addConnection(RunService.Heartbeat:Connect(function()
-        if not State.Enabled then return end
-        local now = os.clock()
-        if now - State.LastRemoteSearch >= 0.5 and (not State.Remote or not State.Remote.Parent) then
-            State.Remote = findRemote()
-            State.LastRemoteSearch = now
-        end
-        updateFolder()
-        if now - State.LastScan < CONFIG.BoxScanInterval then return end
-        State.LastScan = now
-
-        if isLocalPlayerKiller() then return end
-        local folder = State.Folder
-        if not folder or not folder.Parent then return end
-
-        for _, killer in ipairs(folder:GetChildren()) do
-            if killer:IsA("Model") and isWatchedKiller(killer) then
-                trackKiller(killer)
-                makeBox(killer)
-                scanAbilityAttributes(killer)
-                scanBox(killer)
-            end
-        end
-    end))
-    return true
-end
-
-State.Stop = stop
-SharedEnv.SimpleHubAutoBlock = State
-
--- Custom WindUI: Auto Block only.
-local WindUI
-local uiOK, uiResult = pcall(function()
-    return loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
-end)
-if uiOK then WindUI = uiResult end
-
-local function setEnabled(enabled)
-    if enabled then
-        local ok, result = pcall(start)
-        if not ok or not result then
-            State.Enabled = false
-            pcall(function()
-                WindUI:Notify({
-                    Title = "Simple Hub",
-                    Content = "Auto Block could not start.",
-                    Icon = "alert-triangle",
-                    Duration = 3,
-                })
-            end)
-        else
-            pcall(function()
-                WindUI:Notify({
-                    Title = "Simple Hub",
-                    Content = "Auto Block enabled.",
-                    Icon = "shield-check",
-                    Duration = 2,
-                })
-            end)
-        end
-    else
-        stop()
-        pcall(function()
-            WindUI:Notify({
-                Title = "Simple Hub",
-                Content = "Auto Block disabled.",
-                Icon = "shield-off",
-                Duration = 2,
-            })
-        end)
-    end
-end
-
-if WindUI then
-    local windowOK = pcall(function()
-        pcall(function()
-            WindUI.TransparencyValue = 0.10
-            WindUI:SetTheme("Dark")
-        end)
-
-        local window = WindUI:CreateWindow({
-            Title = "SIMPLE HUB",
-            Author = "AUTO BLOCK",
-            Icon = "shield-check",
-            Theme = "Dark",
-            Acrylic = true,
-            Transparent = true,
-        })
-        local tab = window:Tab({ Title = "Auto Block", Icon = "shield-check" })
-        local section = tab:Section({
-            Title = "Auto Block",
-            Icon = "shield-check",
-            Box = true,
-            BoxBorder = true,
-        })
-        section:Toggle({
-            Title = "Auto Block",
-            Value = false,
-            Callback = function(value)
-                setEnabled(value == true)
-            end,
-        })
+        box.CFrame = root.CFrame * CFrame.new(0,0,zOffset)
     end)
-    if not windowOK then
-        warn("[Simple Hub] WindUI window could not be created.")
-    end
-else
-    warn("[Simple Hub] WindUI failed to load. Auto Block module is ready but no toggle UI was created.")
+    Debris:AddItem(box, math.max(0.05, State.BoxLife + 0.05))
+    activeBoxes[killer] = box
 end
 
-print("[Simple Hub] Auto Block loaded.")
+local function insideDuckBox(killer)
+    local myRoot = getMyRoot()
+    local root = killer and (killer:FindFirstChild("HumanoidRootPart") or killer:FindFirstChild("RootPart"))
+    if not myRoot or not root then return false end
+    local depth = State.BoxDepth
+    local boxCF = root.CFrame * CFrame.new(0,0,-(depth/2)-State.BoxOffset)
+    local localPos = boxCF:PointToObjectSpace(myRoot.Position)
+    return math.abs(localPos.X) <= State.BoxWidth/2
+        and math.abs(localPos.Y) <= State.BoxHeight/2
+        and math.abs(localPos.Z) <= depth/2
+end
+
+local function killerFromInstance(inst)
+    local folder = getKillerFolder()
+    local model = inst and inst:FindFirstAncestorOfClass("Model")
+    while model and model.Parent ~= folder do
+        model = model.Parent and model.Parent:FindFirstAncestorOfClass("Model")
+    end
+    if model and folder and model.Parent == folder then return model end
+    return nil
+end
+
+local function handleAttack(killer)
+    if not killer then return end
+    makeDuckBox(killer)
+    if insideDuckBox(killer) then tryBlock() end
+end
+
+-- Duck sound watcher: listens across Workspace and accepts the exact IDs above.
+local function watchSound(sound)
+    if not sound:IsA("Sound") then return end
+    local id = tostring(sound.SoundId):match("(%d+)$")
+    if not id or not DUCK_SOUND_IDS[id] then return end
+    local function onPlay()
+        if not State.AutoBlock or not State.DuckSound then return end
+        local killer = killerFromInstance(sound)
+        if killer then handleAttack(killer) end
+    end
+    sound.Played:Connect(onPlay)
+    sound.Resumed:Connect(onPlay)
+    if sound.IsPlaying then onPlay() end
+end
+for _, inst in ipairs(Workspace:GetDescendants()) do
+    if inst:IsA("Sound") then watchSound(inst) end
+end
+Workspace.DescendantAdded:Connect(watchSound)
+
+-- SkidSaken animation watcher: attach to current and newly added killer humanoids.
+local watchedAnimators = {}
+local function watchKiller(killer)
+    if not killer or not killer:IsA("Model") then return end
+    local hum = killer:FindFirstChildOfClass("Humanoid")
+    local animator = hum and hum:FindFirstChildOfClass("Animator")
+    if not animator or watchedAnimators[animator] then return end
+    watchedAnimators[animator] = true
+    animator.AnimationPlayed:Connect(function(track)
+        if not State.AutoBlock or not State.SkidAnim then return end
+        local id = track.Animation and tostring(track.Animation.AnimationId):match("(%d+)")
+        if id and SKID_ANIM_IDS[id] then handleAttack(killer) end
+    end)
+end
+local function attachKillers()
+    local folder = getKillerFolder()
+    if not folder then return end
+    for _, killer in ipairs(folder:GetChildren()) do watchKiller(killer) end
+    if not folder:GetAttribute("SimpleHubWatcher") then
+        folder:SetAttribute("SimpleHubWatcher", true)
+        folder.ChildAdded:Connect(function(killer) task.defer(watchKiller, killer) end)
+    end
+end
+attachKillers()
+Workspace.ChildAdded:Connect(function(child)
+    if child.Name == "Players" then task.delay(0.5, attachKillers) end
+end)
+
+-- Box polling is separate from the sound/animation signals and follows Duck geometry.
+local boxPoll = 0
+RunService.Heartbeat:Connect(function(dt)
+    if not State.AutoBlock then return end
+    boxPoll += dt
+    if boxPoll < 0.04 then return end
+    boxPoll = 0
+    local folder = getKillerFolder()
+    if not folder then return end
+    for _, killer in ipairs(folder:GetChildren()) do
+        if killer:IsA("Model") and insideDuckBox(killer) then
+            makeDuckBox(killer)
+            tryBlock()
+        end
+    end
+end)
+
+-- Simple ESP with Highlight adornments.
+local espObjects = {}
+local function clearESP()
+    for model, h in pairs(espObjects) do if h then h:Destroy() end; espObjects[model]=nil end
+end
+local function updateESP()
+    local folder = Workspace:FindFirstChild("Players")
+    if not folder then return end
+    local targets = {}
+    if State.ShowKillerESP then
+        local f=folder:FindFirstChild("Killers")
+        if f then for _,m in ipairs(f:GetChildren()) do table.insert(targets,{m,Color3.fromRGB(255,75,75)}) end end
+    end
+    if State.ShowSurvivorESP then
+        local f=folder:FindFirstChild("Survivors")
+        if f then for _,m in ipairs(f:GetChildren()) do table.insert(targets,{m,Color3.fromRGB(80,190,255)}) end end
+    end
+    local keep={}
+    for _,item in ipairs(targets) do
+        local model,color=item[1],item[2]
+        keep[model]=true
+        if not espObjects[model] then
+            local h=Instance.new("Highlight")
+            h.Name="SimpleHub_ESP"; h.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop
+            h.FillTransparency=0.72; h.OutlineTransparency=0.05; h.Parent=model
+            espObjects[model]=h
+        end
+        espObjects[model].FillColor=color; espObjects[model].OutlineColor=color
+    end
+    for model,h in pairs(espObjects) do if not keep[model] then h:Destroy(); espObjects[model]=nil end end
+end
+RunService.Heartbeat:Connect(updateESP)
+
+-- Stamina controller based on Duck Hub's Sprinting module + setting names.
+local Sprinting
+local originalStamina
+local function acquireSprinting()
+    if Sprinting then return true end
+    local ok,result=pcall(function()
+        return require(ReplicatedStorage.Systems.Character.Game.Sprinting)
+    end)
+    if ok and type(result)=="table" then
+        Sprinting=result
+        originalStamina={MaxStamina=result.MaxStamina,StaminaGain=result.StaminaGain,StaminaLoss=result.StaminaLoss,SprintSpeed=result.SprintSpeed}
+        return true
+    end
+    return false
+end
+task.spawn(function()
+    while true do
+        if (State.InfiniteStamina or State.CustomStamina) and acquireSprinting() then
+            if State.InfiniteStamina then Sprinting.Stamina=Sprinting.MaxStamina end
+            if State.CustomStamina then
+                Sprinting.MaxStamina=State.MaxStamina
+                Sprinting.StaminaGain=State.StaminaGain
+                Sprinting.StaminaLoss=State.StaminaLoss
+                Sprinting.SprintSpeed=State.SprintSpeed
+            end
+        elseif Sprinting and originalStamina and not State.CustomStamina then
+            Sprinting.MaxStamina=originalStamina.MaxStamina
+            Sprinting.StaminaGain=originalStamina.StaminaGain
+            Sprinting.StaminaLoss=originalStamina.StaminaLoss
+            Sprinting.SprintSpeed=originalStamina.SprintSpeed
+        end
+        task.wait(0.1)
+    end
+end)
+
+local function section(tab,title,icon)
+    return tab:Section({Title=title,Icon=icon,Box=true,BoxBorder=true})
+end
+local esp=section(TabESP,"ESP", "eye")
+esp:Toggle({Title="Killer ESP",Value=false,Callback=function(v) State.ShowKillerESP=v end})
+esp:Toggle({Title="Survivor ESP",Value=false,Callback=function(v) State.ShowSurvivorESP=v end})
+
+local stam=section(TabStamina,"Stamina controls","activity")
+stam:Toggle({Title="Infinite Stamina",Value=false,Callback=function(v) State.InfiniteStamina=v end})
+stam:Toggle({Title="Custom Stamina",Value=false,Callback=function(v) State.CustomStamina=v end})
+stam:Slider({Title="Max Stamina",Value={Min=50,Max=500,Default=100},Step=5,Callback=function(v) State.MaxStamina=tonumber(v) or 100 end})
+stam:Slider({Title="Stamina Gain",Value={Min=1,Max=100,Default=10},Step=1,Callback=function(v) State.StaminaGain=tonumber(v) or 10 end})
+stam:Slider({Title="Stamina Loss",Value={Min=0,Max=100,Default=5},Step=1,Callback=function(v) State.StaminaLoss=tonumber(v) or 5 end})
+stam:Slider({Title="Sprint Speed",Value={Min=16,Max=40,Default=16},Step=1,Callback=function(v) State.SprintSpeed=tonumber(v) or 16 end})
+
+local ab=section(TabAB,"Auto Block engine","shield-check")
+ab:Toggle({Title="Enable Auto Block",Value=false,Callback=function(v) State.AutoBlock=v end})
+ab:Toggle({Title="Duck Hub Sound IDs",Value=true,Callback=function(v) State.DuckSound=v end})
+ab:Toggle({Title="SkidSaken Animation IDs",Value=true,Callback=function(v) State.SkidAnim=v end})
+ab:Toggle({Title="Duck Hub Front Box",Value=true,Callback=function(v) State.DuckBox=v end})
+ab:Slider({Title="Box Width",Value={Min=2,Max=20,Default=8},Step=1,Callback=function(v) State.BoxWidth=tonumber(v) or 8 end})
+ab:Slider({Title="Box Height",Value={Min=2,Max=20,Default=7},Step=1,Callback=function(v) State.BoxHeight=tonumber(v) or 7 end})
+ab:Slider({Title="Box Depth",Value={Min=2,Max=30,Default=12},Step=1,Callback=function(v) State.BoxDepth=tonumber(v) or 12 end})
+ab:Slider({Title="Front Offset",Value={Min=0,Max=8,Default=0.01},Step=0.01,Callback=function(v) State.BoxOffset=tonumber(v) or 0.01 end})
+ab:Slider({Title="Box Lifetime",Value={Min=0.05,Max=2,Default=0.4},Step=0.05,Callback=function(v) State.BoxLife=tonumber(v) or 0.4 end})
+ab:Slider({Title="Box Transparency",Value={Min=0,Max=1,Default=0.5},Step=0.05,Callback=function(v) State.BoxTransparency=tonumber(v) or 0.5 end})
+
+local other=section(TabOther,"Other stuff","sliders-horizontal")
+other:Paragraph({Title="Detection IDs loaded",Desc="Duck Hub: 12 attack sound IDs. SkidSaken: 5 animation IDs."})
+other:Paragraph({Title="Box behavior",Desc="The Duck-style box is positioned in front of each killer, follows its root every rendered frame, and is removed after its configured lifetime."})
+
+WindUI:Notify({Title="Simple Hub",Content="GUI loaded. Enable Auto Block in its tab.",Duration=4,Icon="check"})
