@@ -25,6 +25,24 @@ if not LocalPlayer then
     return
 end
 
+--// Load the official Obsidian library immediately after service acquisition.
+--// This is the actual Obsidian Library.lua entry point, not a wrapper/fork.
+local OBSIDIAN_URL = "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/Library.lua"
+local uiLoadOk, Library = pcall(function()
+    assert(type(loadstring) == "function", "This executor does not provide loadstring")
+    local source = game:HttpGet(OBSIDIAN_URL)
+    assert(type(source) == "string" and #source > 10000, "Obsidian source download failed or was incomplete")
+    local compile, compileError = loadstring(source)
+    assert(type(compile) == "function", tostring(compileError or "Obsidian did not compile"))
+    local result = compile()
+    assert(type(result) == "table" and type(result.CreateWindow) == "function", "Downloaded file is not the Obsidian library")
+    return result
+end)
+if not uiLoadOk then
+    warn("[Rage Hub] Obsidian failed to load: " .. tostring(Library))
+    return
+end
+
 --// Small utilities
 local function safeFind(parent, name)
     if not parent then return nil end
@@ -71,46 +89,42 @@ local function track(connection)
     return connection
 end
 
-local Character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
-local PlayerGui = safeWait(LocalPlayer, "PlayerGui", 8)
-
 --// Obsidian UI
-local OBSIDIAN_URL = "https://raw.githubusercontent.com/deividcomsono/Obsidian/refs/heads/main/Library.lua"
-local uiOk, Library = pcall(function()
-    local source = game:HttpGet(OBSIDIAN_URL)
-    assert(type(source) == "string" and #source > 1000, "Obsidian source download was empty")
-    local chunk = loadstring(source)
-    assert(type(chunk) == "function", "Obsidian source did not compile")
-    return chunk()
-end)
+Library.ShowCustomCursor = false
+-- Preserve Obsidian's built-in scheme keys and override only the colors used by Rage Hub.
+Library.Scheme.BackgroundColor = Color3.fromRGB(9, 9, 12)
+Library.Scheme.MainColor = Color3.fromRGB(17, 17, 22)
+Library.Scheme.AccentColor = Color3.fromRGB(226, 35, 56)
+Library.Scheme.OutlineColor = Color3.fromRGB(75, 24, 34)
+Library.Scheme.FontColor = Color3.fromRGB(245, 242, 244)
+Library.Scheme.Font = Font.fromEnum(Enum.Font.Gotham)
+Library.Scheme.RedColor = Color3.fromRGB(255, 55, 70)
+Library.Scheme.DestructiveColor = Color3.fromRGB(220, 38, 38)
 
-if not uiOk or type(Library) ~= "table" then
-    warn("[Rage Hub] Obsidian UI could not be loaded: " .. tostring(Library))
+local windowOk, Window = pcall(function()
+    return Library:CreateWindow({
+        Title = "Rage Hub",
+        Footer = "FORSAKEN  |  MOBILE",
+        Icon = 125048035825995,
+        Size = UDim2.fromOffset(500, 420),
+        Center = true,
+        AutoShow = true,
+        ToggleKeybind = Enum.KeyCode.RightControl,
+        MobileButtonsSide = "Right",
+        ShowMobileButtons = true,
+        ShowCustomCursor = false,
+        Resizable = true,
+    })
+end)
+if not windowOk or not Window then
+    warn("[Rage Hub] Obsidian window creation failed: " .. tostring(Window))
+    pcall(function() Library:Unload() end)
     return
 end
 
-Library.ShowCustomCursor = false
-Library.Scheme = {
-    BackgroundColor = Color3.fromRGB(9, 9, 12),
-    MainColor = Color3.fromRGB(17, 17, 22),
-    AccentColor = Color3.fromRGB(226, 35, 56),
-    OutlineColor = Color3.fromRGB(75, 24, 34),
-    FontColor = Color3.fromRGB(245, 242, 244),
-    Font = Font.fromEnum(Enum.Font.Gotham),
-}
-
-local Window = Library:CreateWindow({
-    Title = "Rage Hub",
-    Footer = "FORSAKEN  |  MOBILE",
-    Icon = 125048035825995,
-    Size = UDim2.fromOffset(560, 460),
-    Center = true,
-    AutoShow = true,
-    ToggleKeybind = Enum.KeyCode.RightControl,
-    MobileButtonsSide = "Right",
-    ShowCustomCursor = false,
-    Resizable = true,
-})
+-- Create the window before any character/game-folder waits so the UI appears immediately.
+local Character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+local PlayerGui = safeWait(LocalPlayer, "PlayerGui", 8)
 
 local function notify(title, description, duration)
     pcall(function()
@@ -397,9 +411,11 @@ local function setInfiniteStamina(enabled)
     end)
 end
 
---// Auto Block asset sets
+--// Auto Block asset sets: name-filtered detection (no hardcoded animation/sound ID list)
 local blockAnimationIds = {}
 local blockSoundIds = {}
+local blockAnimationNames = {}
+-- Local block-animation cues are only used by the optional HDT trigger, not Auto Block asset matching.
 local localBlockAnimationIds = {
     ["72722244508749"] = true, ["96959123077498"] = true,
     ["99625520747974"] = true, ["72182155407310"] = true,
@@ -411,92 +427,80 @@ local localBlockAnimationIds = {
     ["82036084568393"] = true, ["123548100869928"] = true,
     ["127040663332045"] = true,
 }
-
--- Known attack cue sounds from the supplied game script, plus live config scanning below.
-local knownAttackSoundIds = {
-    "74809026448465", "85853080745515", "95079963655241", "98111231282218",
-    "101199185291628", "115026634746636", "117173212095661", "119089145505438",
-    "119942598489800", "121954639447247", "128856426573270", "135319730390518",
-    "109570290393196", "88589682639517", "133709029886490", "86174610237192",
-    "98675142200448", "105204810054381", "123923371062204", "131123355704017",
-    "140242176732868", "89004992452376", "96117920303138", "108610718831698",
-    "109348678063422", "112395455254818", "114742322778642", "115678417928765",
-    "128367348686124", "131406927389838", "136323728355613", "70739368096233",
-    "104910828105172", "119664480754070", "71805956520207", "74842815979546",
-    "79980897195554", "96594507550917", "101553872555606", "101698569375359",
-    "108651070773439", "117231507259853", "119583605486352", "125213046326879",
-    "127557531826290", "139996647355899", "75330693422988", "79391273191671",
-    "80516583309685", "82221759983649", "84307400688050", "98733709078792",
-    "105516183226360", "113413858159336", "124234993291213", "128195973631079",
+local blockSoundNames = {}
+local BLOCK_ABILITY_NAMES = {
+    "PERFORATING", "LACERATE", "EVISCERATE", "CARVING SLASH",
+    "STAB", "TAG", "SLASH", "ENRAGED SLASH",
 }
-for _, id in ipairs(knownAttackSoundIds) do blockSoundIds[id] = true end
+local BLOCK_NAMES_LOWER = {}
+for _, name in ipairs(BLOCK_ABILITY_NAMES) do
+    BLOCK_NAMES_LOWER[string.lower(name)] = true
+end
 
--- Additional known attack animations used by the source's animation detector.
-local knownAttackAnimationIds = {
-    "94958041603347", "106860049270347", "108196996477620", "109667959938617",
-    "118298475669935", "125403313786645", "126830014841198", "130958529065375",
-}
-for _, id in ipairs(knownAttackAnimationIds) do blockAnimationIds[id] = true end
-
-local ATTACK_NAME_FILTERS = {
-    "swing", "attack", "slash", "stab", "lunge", "bite", "chomp",
-    "behead", "combo", "gashing", "carve", "perforat", "lacerat",
-    "eviscerat", "punch", "chaseattack",
-}
-
-local function isAttackName(name)
-    if type(name) ~= "string" then return false end
-    local lower = string.lower(name)
-    if lower == "walk" or lower == "idle" or lower == "run" then return false end
-    for _, keyword in ipairs(ATTACK_NAME_FILTERS) do
-        if string.find(lower, keyword, 1, true) then return true end
+local function nameMatchesBlock(raw)
+    if type(raw) ~= "string" or raw == "" then return false end
+    local lower = string.lower(raw)
+    for blockName in pairs(BLOCK_NAMES_LOWER) do
+        if string.find(lower, blockName, 1, true) then return true end
     end
     return false
 end
 
-local function collectIds(value, output)
+local function extractAnimIds(value, output)
+    output = output or {}
     if type(value) == "string" then
-        local id = value:match("%d+")
-        if id then output[id] = true end
+        for id in string.gmatch(value, "%d+") do output[id] = true end
     elseif type(value) == "number" then
         output[tostring(math.floor(value))] = true
     elseif type(value) == "table" then
+        local direct = value.AnimationId or value.SoundId or value.Id or value.AssetId
+        if type(direct) == "string" or type(direct) == "number" then
+            extractAnimIds(direct, output)
+        end
         for key, nested in pairs(value) do
-            if type(key) == "string" and isAttackName(key) then
-                collectIds(nested, output)
-            elseif type(nested) == "table" or type(nested) == "string" or type(nested) == "number" then
-                collectIds(nested, output)
+            if key ~= "AnimationId" and key ~= "SoundId" and key ~= "Id" and key ~= "AssetId" then
+                if type(nested) == "string" or type(nested) == "number" or type(nested) == "table" then
+                    extractAnimIds(nested, output)
+                end
             end
         end
     end
+    return output
 end
 
-local function collectConfig(config)
+local BLOCK_SOUND_FIELDS = { "Sounds", "Sound", "SFX", "Sfx", "SoundEffects", "SoundIds" }
+local function collectBlockAssets(config)
     if type(config) ~= "table" then return end
     if type(config.Animations) == "table" then
         for name, value in pairs(config.Animations) do
-            if isAttackName(name) then collectIds(value, blockAnimationIds) end
+            if nameMatchesBlock(name) then
+                blockAnimationNames[string.lower(name)] = true
+                for id in pairs(extractAnimIds(value)) do blockAnimationIds[id] = true end
+            end
         end
     end
-    for _, field in ipairs({ "Sounds", "Sound", "SFX", "Sfx", "SoundEffects", "SoundIds" }) do
-        local values = config[field]
-        if type(values) == "table" then
-            for name, value in pairs(values) do
-                if isAttackName(name) then collectIds(value, blockSoundIds) end
+    for _, field in ipairs(BLOCK_SOUND_FIELDS) do
+        local sounds = config[field]
+        if type(sounds) == "table" then
+            for name, value in pairs(sounds) do
+                if nameMatchesBlock(name) then
+                    blockSoundNames[string.lower(name)] = true
+                    for id in pairs(extractAnimIds(value)) do blockSoundIds[id] = true end
+                end
             end
         end
     end
 end
 
-local function scanConfigFolder(folder)
+local function scanKillerFolder(folder)
     if not folder then return end
     for _, item in ipairs(folder:GetChildren()) do
-        if item:IsA("Folder") then
+        if item:IsA("Folder") or item:IsA("Model") then
             for _, configName in ipairs({ "Config", "Behavior" }) do
-                local configModule = safeFind(item, configName)
-                if configModule and configModule:IsA("ModuleScript") then
-                    local ok, config = pcall(require, configModule)
-                    if ok and type(config) == "table" then collectConfig(config) end
+                local module = item:FindFirstChild(configName)
+                if module and module:IsA("ModuleScript") then
+                    local ok, config = pcall(require, module)
+                    if ok then collectBlockAssets(config) end
                 end
             end
         end
@@ -506,24 +510,24 @@ end
 local function reloadBlockAssets()
     table.clear(blockAnimationIds)
     table.clear(blockSoundIds)
-    for _, id in ipairs(knownAttackSoundIds) do blockSoundIds[id] = true end
-    for _, id in ipairs(knownAttackAnimationIds) do blockAnimationIds[id] = true end
+    table.clear(blockAnimationNames)
+    table.clear(blockSoundNames)
     if not Assets then
-        notify("Auto Block", "Live asset folders are unavailable; using built-in cue IDs.", 4)
+        notify("Auto Block", "Forsaken Assets folder is unavailable. Name-filtered asset scan skipped.", 4)
         return
     end
-    scanConfigFolder(safeFind(Assets, "Killers"))
-    local skins = safeFind(Assets, "Skins")
-    local skinKillers = skins and safeFind(skins, "Killers")
+    scanKillerFolder(Assets:FindFirstChild("Killers"))
+    local skins = Assets:FindFirstChild("Skins")
+    local skinKillers = skins and skins:FindFirstChild("Killers")
     if skinKillers then
         for _, base in ipairs(skinKillers:GetChildren()) do
-            if base:IsA("Folder") then scanConfigFolder(base) end
+            scanKillerFolder(base)
         end
     end
-    local animCount, soundCount = 0, 0
-    for _ in pairs(blockAnimationIds) do animCount = animCount + 1 end
-    for _ in pairs(blockSoundIds) do soundCount = soundCount + 1 end
-    notify("Auto Block", string.format("Loaded %d attack animations and %d attack sounds.", animCount, soundCount), 4)
+    local animationCount, soundCount = 0, 0
+    for _ in pairs(blockAnimationIds) do animationCount += 1 end
+    for _ in pairs(blockSoundIds) do soundCount += 1 end
+    notify("Auto Block", string.format("Name filter loaded %d animation cues and %d sound cues.", animationCount, soundCount), 4)
 end
 
 --// Auto Block state and detection
@@ -748,24 +752,25 @@ local function hookKiller(killer)
     local function keep(connection)
         if connection then state.Connections[#state.Connections + 1] = connection end
     end
+    local function maybeQueueByName(rawName)
+        if not autoBlockEnabled or isPlayerKiller() or not nameMatchesBlock(rawName) then return end
+        local myRoot = getRoot(Character)
+        local killerRoot = getKillerRoot(killer)
+        if myRoot and killerRoot and (killerRoot.Position - myRoot.Position).Magnitude <= autoBlockDistance then
+            queueAttackCue(killer, soundWindow)
+        end
+    end
 
     local function hookSound(sound)
         if not sound or not sound:IsA("Sound") or state.SoundHooks[sound] then return end
         state.SoundHooks[sound] = true
-        local connection = sound.Played:Connect(function()
-            if not autoBlockEnabled then return end
-            local id = tostring(sound.SoundId):match("%d+")
-            if id and blockSoundIds[id] then
-                queueAttackCue(killer, soundWindow)
-            end
-        end)
-        keep(connection)
-        if sound.IsPlaying then
+        keep(sound.Played:Connect(function()
+            if not autoBlockEnabled or isPlayerKiller() then return end
             local id = tostring(sound.SoundId):match("%d+")
             if id and blockSoundIds[id] then queueAttackCue(killer, soundWindow) end
-        end
+            maybeQueueByName(sound.Name)
+        end))
     end
-
     for _, descendant in ipairs(killer:GetDescendants()) do hookSound(descendant) end
     keep(killer.DescendantAdded:Connect(function(descendant)
         if descendant:IsA("Sound") then hookSound(descendant) end
@@ -774,9 +779,11 @@ local function hookKiller(killer)
     local function hookAnimator(animator)
         if not animator or not animator:IsA("Animator") then return end
         keep(animator.AnimationPlayed:Connect(function(animationTrack)
-            if not autoBlockEnabled or not animationTrack or not animationTrack.Animation then return end
-            local id = tostring(animationTrack.Animation.AnimationId):match("%d+")
-            if id and blockAnimationIds[id] and animationTrack.TimePosition <= 1 then
+            if not autoBlockEnabled or isPlayerKiller() or not animationTrack then return end
+            local animation = animationTrack.Animation
+            local id = animation and tostring(animation.AnimationId):match("%d+")
+            local animationName = animation and animation.Name or ""
+            if (id and blockAnimationIds[id]) or nameMatchesBlock(animationName) then
                 queueAttackCue(killer, soundWindow)
             end
         end))
@@ -784,7 +791,7 @@ local function hookKiller(killer)
 
     local humanoid = killer:FindFirstChildOfClass("Humanoid")
     if humanoid then
-        hookAnimator(safeFind(humanoid, "Animator"))
+        hookAnimator(humanoid:FindFirstChildOfClass("Animator"))
         keep(humanoid.ChildAdded:Connect(function(child)
             if child:IsA("Animator") then hookAnimator(child) end
         end))
@@ -797,6 +804,23 @@ local function hookKiller(killer)
         end))
     end
 
+    local function onAbilityStampChanged()
+        if not autoBlockEnabled or isPlayerKiller() then return end
+        for _, attribute in ipairs({ "AbilityName", "LastAbility", "CurrentAbility", "LastAbilityName", "AbilityUsed", "Ability", "CurrentAttack" }) do
+            local value = killer:GetAttribute(attribute)
+            if type(value) == "string" and value ~= "" then
+                maybeQueueByName(value)
+                return
+            end
+        end
+    end
+    keep(killer:GetAttributeChangedSignal("AbilityLastUsed"):Connect(onAbilityStampChanged))
+    for _, attribute in ipairs({ "AbilityName", "LastAbility", "CurrentAbility", "LastAbilityName", "AbilityUsed", "Ability", "CurrentAttack" }) do
+        keep(killer:GetAttributeChangedSignal(attribute):Connect(function()
+            local value = killer:GetAttribute(attribute)
+            if type(value) == "string" and value ~= "" then maybeQueueByName(value) end
+        end))
+    end
     keep(killer.AncestryChanged:Connect(function(_, parent)
         if parent == nil then clearKillerState(killer) end
     end))
@@ -809,6 +833,9 @@ local function setAutoBlock(enabled)
             autoBlockEnabled = false
             notify("Auto Block", "The killer folder was not found.", 4)
             return
+        end
+        if next(blockAnimationIds) == nil and next(blockSoundIds) == nil then
+            task.spawn(reloadBlockAssets)
         end
         for _, killer in ipairs(Killers:GetChildren()) do hookKiller(killer) end
         notify("Auto Block", "Detection enabled.", 3)
