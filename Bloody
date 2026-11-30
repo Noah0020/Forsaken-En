@@ -106,7 +106,6 @@ local windowOk, Window = pcall(function()
         Title = "Rage Hub",
         Footer = "FORSAKEN  |  MOBILE",
         Icon = 125048035825995,
-        Size = UDim2.fromOffset(500, 420),
         Center = true,
         AutoShow = true,
         ToggleKeybind = Enum.KeyCode.RightControl,
@@ -415,19 +414,9 @@ end
 local blockAnimationIds = {}
 local blockSoundIds = {}
 local blockAnimationNames = {}
--- Local block-animation cues are only used by the optional HDT trigger, not Auto Block asset matching.
-local localBlockAnimationIds = {
-    ["72722244508749"] = true, ["96959123077498"] = true,
-    ["99625520747974"] = true, ["72182155407310"] = true,
-    ["95802026624883"] = true, ["87547792346658"] = true,
-    ["88557287105521"] = true, ["82605295530067"] = true,
-    ["115706752305794"] = true, ["98105697395689"] = true,
-    ["88287038085804"] = true, ["100926346851492"] = true,
-    ["140671644163156"] = true, ["120748030255574"] = true,
-    ["82036084568393"] = true, ["123548100869928"] = true,
-    ["127040663332045"] = true,
-}
 local blockSoundNames = {}
+local blockM1AnimationIds = {}
+local blockM1SoundIds = {}
 local BLOCK_ABILITY_NAMES = {
     "PERFORATING", "LACERATE", "EVISCERATE", "CARVING SLASH",
     "STAB", "TAG", "SLASH", "ENRAGED SLASH",
@@ -446,21 +435,38 @@ local function nameMatchesBlock(raw)
     return false
 end
 
-local function extractAnimIds(value, output)
+local function isM1AttackName(raw)
+    if type(raw) ~= "string" or raw == "" then return false end
+    local lower = string.lower(raw)
+    local compact = string.gsub(lower, "[%s_%-]", "")
+    return compact == "m1"
+        or compact == "attack"
+        or compact == "swing"
+        or string.find(compact, "basicattack", 1, true) ~= nil
+        or string.find(compact, "primaryattack", 1, true) ~= nil
+        or string.find(compact, "attack1", 1, true) ~= nil
+        or string.find(compact, "m1attack", 1, true) ~= nil
+        or string.find(compact, "attackm1", 1, true) ~= nil
+end
+
+local function extractAnimIds(value, output, visited)
     output = output or {}
+    visited = visited or {}
     if type(value) == "string" then
         for id in string.gmatch(value, "%d+") do output[id] = true end
     elseif type(value) == "number" then
         output[tostring(math.floor(value))] = true
     elseif type(value) == "table" then
+        if visited[value] then return output end
+        visited[value] = true
         local direct = value.AnimationId or value.SoundId or value.Id or value.AssetId
         if type(direct) == "string" or type(direct) == "number" then
-            extractAnimIds(direct, output)
+            extractAnimIds(direct, output, visited)
         end
         for key, nested in pairs(value) do
             if key ~= "AnimationId" and key ~= "SoundId" and key ~= "Id" and key ~= "AssetId" then
                 if type(nested) == "string" or type(nested) == "number" or type(nested) == "table" then
-                    extractAnimIds(nested, output)
+                    extractAnimIds(nested, output, visited)
                 end
             end
         end
@@ -473,7 +479,9 @@ local function collectBlockAssets(config)
     if type(config) ~= "table" then return end
     if type(config.Animations) == "table" then
         for name, value in pairs(config.Animations) do
-            if nameMatchesBlock(name) then
+            if isM1AttackName(name) then
+                for id in pairs(extractAnimIds(value)) do blockM1AnimationIds[id] = true end
+            elseif nameMatchesBlock(name) then
                 blockAnimationNames[string.lower(name)] = true
                 for id in pairs(extractAnimIds(value)) do blockAnimationIds[id] = true end
             end
@@ -483,7 +491,9 @@ local function collectBlockAssets(config)
         local sounds = config[field]
         if type(sounds) == "table" then
             for name, value in pairs(sounds) do
-                if nameMatchesBlock(name) then
+                if isM1AttackName(name) then
+                    for id in pairs(extractAnimIds(value)) do blockM1SoundIds[id] = true end
+                elseif nameMatchesBlock(name) then
                     blockSoundNames[string.lower(name)] = true
                     for id in pairs(extractAnimIds(value)) do blockSoundIds[id] = true end
                 end
@@ -512,6 +522,8 @@ local function reloadBlockAssets()
     table.clear(blockSoundIds)
     table.clear(blockAnimationNames)
     table.clear(blockSoundNames)
+    table.clear(blockM1AnimationIds)
+    table.clear(blockM1SoundIds)
     if not Assets then
         notify("Auto Block", "Forsaken Assets folder is unavailable. Name-filtered asset scan skipped.", 4)
         return
@@ -524,18 +536,21 @@ local function reloadBlockAssets()
             scanKillerFolder(base)
         end
     end
-    local animationCount, soundCount = 0, 0
+    local animationCount, soundCount, m1Count = 0, 0, 0
     for _ in pairs(blockAnimationIds) do animationCount += 1 end
     for _ in pairs(blockSoundIds) do soundCount += 1 end
-    notify("Auto Block", string.format("Name filter loaded %d animation cues and %d sound cues.", animationCount, soundCount), 4)
+    for _ in pairs(blockM1AnimationIds) do m1Count += 1 end
+    for _ in pairs(blockM1SoundIds) do m1Count += 1 end
+    notify("Auto Block", string.format("Loaded %d ability cues and %d M1 cues.", animationCount + soundCount, m1Count), 4)
 end
 
 --// Auto Block state and detection
 local autoBlockEnabled = false
 local autoBlockMode = "Block"
 local autoBlockDistance = 15
-local autoBlockCooldown = 0.85
-local soundWindow = 0.32
+-- No artificial reaction wait: this is only a tiny duplicate-event guard.
+local autoBlockCooldown = 0.03
+local soundWindow = 0.15
 local requireFacing = false
 local facingDot = -0.1
 local wallCheck = false
@@ -543,18 +558,67 @@ local customRange = false
 local customFront = 12
 local customSide = 12
 local customHeight = 8
-local autoBlockVisualizer = false
+local m1BoxEnabled = true
+local m1BoxLifetime = 0.35
+local m1BoxFrontOffset = 3
+local m1BoxWidth = 8
+local m1BoxHeight = 6
+local m1BoxDepth = 8
+local m1Boxes = {}
 local hdtEnabled = false
 local hdtDuration = 0.25
+local hdtCooldown = 0.10
+local hdtFrontOffset = 3
 local lastBlockAt = 0
 local lastHDTAt = 0
 local pendingAttacks = {}
 local killerStates = {}
-local rangePart = nil
 local activeHDT = nil
 
 local function getKillerRoot(killer)
     return getRoot(killer) or safeFind(killer, "QueryHitbox")
+end
+
+local function shouldWatchKillerAttacks()
+    return autoBlockEnabled or hdtEnabled or m1BoxEnabled
+end
+
+local function clearM1Box(killer)
+    local box = m1Boxes[killer]
+    if box then destroy(box) end
+    m1Boxes[killer] = nil
+end
+
+local function clearAllM1Boxes()
+    for killer in pairs(m1Boxes) do clearM1Box(killer) end
+end
+
+local function createM1Box(killer)
+    if not m1BoxEnabled or not killer or not killer.Parent then return end
+    local root = getKillerRoot(killer)
+    if not root or not root:IsA("BasePart") then return end
+
+    clearM1Box(killer)
+    local box = Instance.new("BoxHandleAdornment")
+    box.Name = "RageHub_M1Hitbox"
+    box.Adornee = root
+    box.Size = Vector3.new(m1BoxWidth, m1BoxHeight, m1BoxDepth)
+    box.CFrame = CFrame.new(0, 0, -(m1BoxFrontOffset + (m1BoxDepth / 2)))
+    box.Color3 = Color3.fromRGB(255, 45, 60)
+    box.Transparency = 0.22
+    box.AlwaysOnTop = true
+    box.ZIndex = 10
+    box.Visible = true
+    box.Parent = workspace
+    m1Boxes[killer] = box
+
+    local lifetime = clampNumber(m1BoxLifetime, 0.1, 0.7, 0.35)
+    task.delay(lifetime, function()
+        if m1Boxes[killer] == box then
+            m1Boxes[killer] = nil
+            destroy(box)
+        end
+    end)
 end
 
 local function inCustomBox(killerRoot, localPosition)
@@ -631,33 +695,41 @@ local function triggerBlock(killer)
     if not passesFacing(myRoot, killerRoot) then return false end
     if not hasLineOfSight(myRoot, killerRoot, Character, killer) then return false end
 
-    lastBlockAt = os.clock()
     local ability = autoBlockMode == "Clone" and "Clone" or "Block"
     local sent = fireAbility(ability)
+    if sent then lastBlockAt = os.clock() end
     return sent
 end
 
 local function queueAttackCue(killer, duration)
     if not autoBlockEnabled or not killer or killer == Character then return end
+    -- Try immediately in the animation/sound callback instead of waiting for Heartbeat.
+    if triggerBlock(killer) then
+        pendingAttacks[killer] = nil
+        return
+    end
     pendingAttacks[killer] = {
-        Expires = os.clock() + clampNumber(duration, 0.08, 1.5, soundWindow),
+        Expires = os.clock() + clampNumber(duration, 0.05, 1.5, soundWindow),
     }
 end
 
---// HDT: temporary primary-part drag with guaranteed restoration
-local function runHDT()
-    if unloading or not hdtEnabled or not autoBlockEnabled or activeHDT then return end
+--// HDT: attack-cue triggered temporary PrimaryPart proxy with guaranteed restoration
+local function runHDT(killer)
+    if unloading or not hdtEnabled or activeHDT then return end
     if isPlayerKiller() or isSpectating() then return end
-    if os.clock() - lastHDTAt < 0.8 then return end
+    if os.clock() - lastHDTAt < hdtCooldown then return end
+
     local character = Character
     local root = getRoot(character)
-    local killer = getNearestLivingKiller()
-    local killerRoot = getKillerRoot(killer)
+    local targetKiller = killer and killer.Parent and killer or getNearestLivingKiller()
+    local killerRoot = getKillerRoot(targetKiller)
     if not character or not root or not killerRoot then return end
 
+    -- A character's PrimaryPart is not guaranteed to be assigned; use HRP as fallback.
+    local oldPrimary = character.PrimaryPart or root
+    if not oldPrimary or not oldPrimary.Parent then return end
     lastHDTAt = os.clock()
-    local oldPrimary = character.PrimaryPart
-    if not oldPrimary then return end
+
     local oldLinearVelocity = root.AssemblyLinearVelocity
     local oldAngularVelocity = root.AssemblyAngularVelocity
     local temporary = Instance.new("Part")
@@ -680,25 +752,26 @@ local function runHDT()
             if character.Parent and temporary.Parent then
                 character.PrimaryPart = temporary
             end
-            local duration = clampNumber(hdtDuration, 0.08, 0.6, 0.25)
+            local duration = clampNumber(hdtDuration, 0.08, 0.7, 0.25)
             while not unloading
                 and hdtEnabled
-                and autoBlockEnabled
                 and LocalPlayer.Character == character
                 and character.Parent
                 and temporary.Parent
-                and killerRoot.Parent
+                and targetKiller
+                and targetKiller.Parent
                 and os.clock() - started < duration do
-                local targetRoot = getKillerRoot(killer)
+                local targetRoot = getKillerRoot(targetKiller)
                 if not targetRoot then break end
-                temporary.CFrame = CFrame.new((targetRoot.CFrame * CFrame.new(0, 0, -3)).Position) * root.CFrame.Rotation
+                local targetPosition = (targetRoot.CFrame * CFrame.new(0, 0, -hdtFrontOffset)).Position
+                temporary.CFrame = CFrame.new(targetPosition) * root.CFrame.Rotation
                 root.AssemblyLinearVelocity = Vector3.zero
                 root.AssemblyAngularVelocity = Vector3.zero
                 RunService.Heartbeat:Wait()
             end
         end)
 
-        -- Always restore the original PrimaryPart and physical velocity.
+        -- Restore even when the player respawns, toggles HDT off, or the loop errors.
         pcall(function()
             if character and character.Parent and oldPrimary and oldPrimary.Parent == character then
                 character.PrimaryPart = oldPrimary
@@ -718,28 +791,12 @@ local function runHDT()
     end)
 end
 
-local function hookLocalBlockAnimation(character)
-    if not character then return end
-    task.spawn(function()
-        local humanoid = safeWait(character, "Humanoid", 4)
-        local animator = humanoid and (safeFind(humanoid, "Animator") or safeWait(humanoid, "Animator", 3))
-        if not animator or unloading then return end
-        local connection = animator.AnimationPlayed:Connect(function(track)
-            if not autoBlockEnabled or not hdtEnabled or not track or not track.Animation then return end
-            local id = tostring(track.Animation.AnimationId):match("%d+")
-            if id and localBlockAnimationIds[id] then
-                runHDT()
-            end
-        end)
-        track(connection)
-    end)
-end
-
 local function clearKillerState(killer)
     local state = killerStates[killer]
     if not state then return end
     for _, connection in ipairs(state.Connections) do disconnect(connection) end
     for _, adornment in pairs(state.Adornments or {}) do destroy(adornment) end
+    clearM1Box(killer)
     killerStates[killer] = nil
     pendingAttacks[killer] = nil
 end
@@ -752,12 +809,24 @@ local function hookKiller(killer)
     local function keep(connection)
         if connection then state.Connections[#state.Connections + 1] = connection end
     end
+
+    local function handleM1Cue()
+        if not shouldWatchKillerAttacks() or isPlayerKiller() then return end
+        createM1Box(killer)
+        if hdtEnabled then runHDT(killer) end
+        if autoBlockEnabled then queueAttackCue(killer, soundWindow) end
+    end
+
     local function maybeQueueByName(rawName)
-        if not autoBlockEnabled or isPlayerKiller() or not nameMatchesBlock(rawName) then return end
-        local myRoot = getRoot(Character)
-        local killerRoot = getKillerRoot(killer)
-        if myRoot and killerRoot and (killerRoot.Position - myRoot.Position).Magnitude <= autoBlockDistance then
-            queueAttackCue(killer, soundWindow)
+        if not shouldWatchKillerAttacks() or isPlayerKiller() then return end
+        if isM1AttackName(rawName) then
+            handleM1Cue()
+        elseif autoBlockEnabled and nameMatchesBlock(rawName) then
+            local myRoot = getRoot(Character)
+            local killerRoot = getKillerRoot(killer)
+            if myRoot and killerRoot and (killerRoot.Position - myRoot.Position).Magnitude <= autoBlockDistance then
+                queueAttackCue(killer, soundWindow)
+            end
         end
     end
 
@@ -765,10 +834,14 @@ local function hookKiller(killer)
         if not sound or not sound:IsA("Sound") or state.SoundHooks[sound] then return end
         state.SoundHooks[sound] = true
         keep(sound.Played:Connect(function()
-            if not autoBlockEnabled or isPlayerKiller() then return end
+            if not shouldWatchKillerAttacks() or isPlayerKiller() then return end
             local id = tostring(sound.SoundId):match("%d+")
-            if id and blockSoundIds[id] then queueAttackCue(killer, soundWindow) end
-            maybeQueueByName(sound.Name)
+            if (id and blockM1SoundIds[id]) or isM1AttackName(sound.Name) then
+                handleM1Cue()
+            elseif autoBlockEnabled then
+                if id and blockSoundIds[id] then queueAttackCue(killer, soundWindow) end
+                maybeQueueByName(sound.Name)
+            end
         end))
     end
     for _, descendant in ipairs(killer:GetDescendants()) do hookSound(descendant) end
@@ -779,11 +852,14 @@ local function hookKiller(killer)
     local function hookAnimator(animator)
         if not animator or not animator:IsA("Animator") then return end
         keep(animator.AnimationPlayed:Connect(function(animationTrack)
-            if not autoBlockEnabled or isPlayerKiller() or not animationTrack then return end
+            if not shouldWatchKillerAttacks() or isPlayerKiller() or not animationTrack then return end
             local animation = animationTrack.Animation
             local id = animation and tostring(animation.AnimationId):match("%d+")
             local animationName = animation and animation.Name or ""
-            if (id and blockAnimationIds[id]) or nameMatchesBlock(animationName) then
+            local trackName = animationTrack.Name or ""
+            if (id and blockM1AnimationIds[id]) or isM1AttackName(animationName) or isM1AttackName(trackName) then
+                handleM1Cue()
+            elseif autoBlockEnabled and ((id and blockAnimationIds[id]) or nameMatchesBlock(animationName) or nameMatchesBlock(trackName)) then
                 queueAttackCue(killer, soundWindow)
             end
         end))
@@ -805,17 +881,16 @@ local function hookKiller(killer)
     end
 
     local function onAbilityStampChanged()
-        if not autoBlockEnabled or isPlayerKiller() then return end
-        for _, attribute in ipairs({ "AbilityName", "LastAbility", "CurrentAbility", "LastAbilityName", "AbilityUsed", "Ability", "CurrentAttack" }) do
+        if not shouldWatchKillerAttacks() or isPlayerKiller() then return end
+        for _, attribute in ipairs({ "AbilityName", "LastAbility", "CurrentAbility", "LastAbilityName", "AbilityUsed", "Ability", "CurrentAttack", "AttackType" }) do
             local value = killer:GetAttribute(attribute)
             if type(value) == "string" and value ~= "" then
                 maybeQueueByName(value)
-                return
             end
         end
     end
     keep(killer:GetAttributeChangedSignal("AbilityLastUsed"):Connect(onAbilityStampChanged))
-    for _, attribute in ipairs({ "AbilityName", "LastAbility", "CurrentAbility", "LastAbilityName", "AbilityUsed", "Ability", "CurrentAttack" }) do
+    for _, attribute in ipairs({ "AbilityName", "LastAbility", "CurrentAbility", "LastAbilityName", "AbilityUsed", "Ability", "CurrentAttack", "AttackType" }) do
         keep(killer:GetAttributeChangedSignal(attribute):Connect(function()
             local value = killer:GetAttribute(attribute)
             if type(value) == "string" and value ~= "" then maybeQueueByName(value) end
@@ -834,15 +909,47 @@ local function setAutoBlock(enabled)
             notify("Auto Block", "The killer folder was not found.", 4)
             return
         end
-        if next(blockAnimationIds) == nil and next(blockSoundIds) == nil then
+        if next(blockAnimationIds) == nil and next(blockSoundIds) == nil
+            and next(blockM1AnimationIds) == nil and next(blockM1SoundIds) == nil then
             task.spawn(reloadBlockAssets)
         end
         for _, killer in ipairs(Killers:GetChildren()) do hookKiller(killer) end
-        notify("Auto Block", "Detection enabled.", 3)
+        notify("Auto Parry", "Attack monitoring enabled. Blocks fire on the attack event.", 3)
     else
         table.clear(pendingAttacks)
+        if not hdtEnabled and not m1BoxEnabled then
+            for killer in pairs(killerStates) do clearKillerState(killer) end
+        end
+        notify("Auto Parry", "Disabled.", 2)
+    end
+end
+
+local function setM1BoxEnabled(enabled)
+    m1BoxEnabled = enabled
+    if enabled and Killers then
+        for _, killer in ipairs(Killers:GetChildren()) do hookKiller(killer) end
+    elseif not enabled then
+        clearAllM1Boxes()
+        if not autoBlockEnabled and not hdtEnabled then
+            for killer in pairs(killerStates) do clearKillerState(killer) end
+        end
+    end
+end
+
+local function setHDTEnabled(enabled)
+    hdtEnabled = enabled
+    if enabled then
+        if not Killers then
+            hdtEnabled = false
+            notify("HDT", "The killer folder was not found.", 4)
+            return
+        end
+        for _, killer in ipairs(Killers:GetChildren()) do hookKiller(killer) end
+    elseif activeHDT then
+        -- The active task notices the flag and restores the original PrimaryPart.
+    end
+    if not hdtEnabled and not autoBlockEnabled and not m1BoxEnabled then
         for killer in pairs(killerStates) do clearKillerState(killer) end
-        notify("Auto Block", "Detection disabled.", 2)
     end
 end
 
@@ -1230,105 +1337,111 @@ staminaBox:AddLabel({
     DoesWrap = true,
 })
 
---// Auto Block controls, including HDT
-local blockBox = Tabs.AutoBlock:AddLeftGroupbox("Detection")
-blockBox:AddToggle("RageAutoBlock", {
-    Text = "Auto Block", Default = false,
+--// Auto Block layout: Auto Block / HDT tabs, plus dedicated Box Settings.
+local combatTabbox = Tabs.AutoBlock:AddLeftTabbox()
+local autoBlockSubtab = combatTabbox:AddTab("Auto Block")
+local hdtSubtab = combatTabbox:AddTab("HDT")
+
+local parryBox = autoBlockSubtab:AddLeftGroupbox("Auto Parry")
+parryBox:AddToggle("RageAutoBlock", {
+    Text = "Auto Parry", Default = false,
     Callback = setAutoBlock,
 })
-blockBox:AddDropdown("RageBlockMode", {
+parryBox:AddDropdown("RageBlockMode", {
     Text = "Block Ability",
     Values = { "Block", "Clone" },
     Default = "Block",
     Callback = function(value) autoBlockMode = value end,
 })
-blockBox:AddSlider("RageBlockDistance", {
+parryBox:AddSlider("RageBlockDistance", {
     Text = "Detection Range", Default = 15, Min = 5, Max = 35, Rounding = 1, Suffix = " studs",
     Callback = function(value) autoBlockDistance = value end,
 })
-blockBox:AddSlider("RageBlockWindow", {
-    Text = "Attack Cue Window", Default = 0.32, Min = 0.08, Max = 1.5, Rounding = 2, Suffix = " s",
+parryBox:AddSlider("RageBlockWindow", {
+    Text = "Fallback Cue Window", Default = 0.15, Min = 0.05, Max = 0.8, Rounding = 2, Suffix = " s",
     Callback = function(value) soundWindow = value end,
 })
-blockBox:AddSlider("RageBlockCooldown", {
-    Text = "Block Cooldown", Default = 0.85, Min = 0.2, Max = 3, Rounding = 2, Suffix = " s",
+parryBox:AddSlider("RageBlockCooldown", {
+    Text = "Duplicate Guard", Default = 0.03, Min = 0, Max = 1.5, Rounding = 2, Suffix = " s",
     Callback = function(value) autoBlockCooldown = value end,
 })
-blockBox:AddToggle("RageBlockFacing", {
+parryBox:AddToggle("RageBlockFacing", {
     Text = "Require Killer Facing", Default = false,
     Callback = function(value) requireFacing = value end,
 })
-blockBox:AddSlider("RageFacingDot", {
+parryBox:AddSlider("RageFacingDot", {
     Text = "Facing Dot", Default = -0.1, Min = -1, Max = 1, Rounding = 2,
     Callback = function(value) facingDot = value end,
 })
-blockBox:AddToggle("RageBlockWallCheck", {
+parryBox:AddToggle("RageBlockWallCheck", {
     Text = "Wall Check", Default = false,
     Callback = function(value) wallCheck = value end,
 })
-blockBox:AddToggle("RageBlockCustomRange", {
-    Text = "Use Custom Front Box", Default = false,
-    Callback = function(value) customRange = value end,
-})
-blockBox:AddSlider("RageBlockFront", {
-    Text = "Front Range", Default = 12, Min = 1, Max = 35, Rounding = 1, Suffix = " studs",
-    Callback = function(value) customFront = value end,
-})
-blockBox:AddSlider("RageBlockSide", {
-    Text = "Side Range", Default = 12, Min = 1, Max = 25, Rounding = 1, Suffix = " studs",
-    Callback = function(value) customSide = value end,
-})
-blockBox:AddSlider("RageBlockHeight", {
-    Text = "Height Range", Default = 8, Min = 1, Max = 20, Rounding = 1, Suffix = " studs",
-    Callback = function(value) customHeight = value end,
-})
-blockBox:AddToggle("RageBlockVisualizer", {
-    Text = "Show Detection Sphere", Default = false,
-    Callback = function(value)
-        autoBlockVisualizer = value
-        if not value then destroy(rangePart); rangePart = nil end
-    end,
-})
-blockBox:AddButton({
+parryBox:AddButton({
     Text = "Reload Detection Assets",
     Func = function() task.spawn(reloadBlockAssets) end,
 })
 
-local hdtBox = Tabs.AutoBlock:AddRightGroupbox("HDT")
-hdtBox:AddToggle("RageHDT", {
-    Text = "Enable HDT", Default = false,
-    Callback = function(value)
-        hdtEnabled = value
-        if not value and activeHDT then
-            -- The short running task sees this flag and restores the original state.
-        end
-    end,
+local boxSettingsBox = Tabs.AutoBlock:AddRightGroupbox("Box Settings")
+boxSettingsBox:AddToggle("RageM1Box", {
+    Text = "Show M1 Box", Default = true,
+    Callback = setM1BoxEnabled,
 })
-hdtBox:AddSlider("RageHDTDuration", {
-    Text = "HDT Duration", Default = 0.25, Min = 0.08, Max = 0.6, Rounding = 2, Suffix = " s",
-    Callback = function(value) hdtDuration = value end,
+boxSettingsBox:AddSlider("RageM1BoxLifetime", {
+    Text = "M1 Box Lifetime", Default = 0.35, Min = 0.1, Max = 0.7, Rounding = 2, Suffix = " s",
+    Callback = function(value) m1BoxLifetime = value end,
 })
-hdtBox:AddLabel({
-    Text = "HDT is opt-in. It briefly swaps the local character PrimaryPart on a block animation, then restores the original PrimaryPart and velocity even if the run is interrupted.",
+boxSettingsBox:AddSlider("RageM1BoxOffset", {
+    Text = "Front Offset", Default = 3, Min = 0.5, Max = 8, Rounding = 1, Suffix = " studs",
+    Callback = function(value) m1BoxFrontOffset = value end,
+})
+boxSettingsBox:AddSlider("RageM1BoxWidth", {
+    Text = "Box Width", Default = 8, Min = 2, Max = 18, Rounding = 1, Suffix = " studs",
+    Callback = function(value) m1BoxWidth = value end,
+})
+boxSettingsBox:AddSlider("RageM1BoxHeight", {
+    Text = "Box Height", Default = 6, Min = 2, Max = 14, Rounding = 1, Suffix = " studs",
+    Callback = function(value) m1BoxHeight = value end,
+})
+boxSettingsBox:AddSlider("RageM1BoxDepth", {
+    Text = "Box Depth", Default = 8, Min = 2, Max = 18, Rounding = 1, Suffix = " studs",
+    Callback = function(value) m1BoxDepth = value end,
+})
+boxSettingsBox:AddLabel({
+    Text = "The on-top box is attached in front of the killer and appears only when a detected M1 animation or sound fires.",
     DoesWrap = true,
 })
 
---// Prediction + nested targeting tools tab
-local predictionTabbox = Tabs.Prediction:AddLeftTabbox()
-local predictionSubtab = predictionTabbox:AddTab("Prediction")
-local silentAimSubtab = predictionTabbox:AddTab("Silent Aim")
+local hdtSettingsBox = hdtSubtab:AddLeftGroupbox("HDT Settings")
+hdtSettingsBox:AddToggle("RageHDT", {
+    Text = "Enable HDT", Default = false,
+    Callback = setHDTEnabled,
+})
+hdtSettingsBox:AddSlider("RageHDTDuration", {
+    Text = "HDT Duration", Default = 0.25, Min = 0.08, Max = 0.7, Rounding = 2, Suffix = " s",
+    Callback = function(value) hdtDuration = value end,
+})
+hdtSettingsBox:AddSlider("RageHDTDelay", {
+    Text = "HDT Repeat Guard", Default = 0.1, Min = 0, Max = 0.8, Rounding = 2, Suffix = " s",
+    Callback = function(value) hdtCooldown = value end,
+})
+hdtSettingsBox:AddSlider("RageHDTOffset", {
+    Text = "HDT Front Offset", Default = 3, Min = 1, Max = 8, Rounding = 1, Suffix = " studs",
+    Callback = function(value) hdtFrontOffset = value end,
+})
+hdtSettingsBox:AddLabel({
+    Text = "HDT now reacts to the killer's detected M1 cue. The temporary PrimaryPart is restored after every run, including when the toggle is turned off.",
+    DoesWrap = true,
+})
 
-predictionSubtab:AddSlider("RagePredictionLead", {
+--// Prediction controls
+local predictionBox = Tabs.Prediction:AddLeftGroupbox("Movement Prediction")
+predictionBox:AddSlider("RagePredictionLead", {
     Text = "Prediction Lead", Default = 0.30, Min = 0, Max = 1.2, Rounding = 2, Suffix = " s",
     Callback = function(value) predictionLead = value end,
 })
-predictionSubtab:AddLabel({
-    Text = "Prediction uses a Heartbeat velocity cache for consistent movement snapshots.",
-    DoesWrap = true,
-})
-
-silentAimSubtab:AddLabel({
-    Text = "Player-targeting aim automation is not included. This tab is reserved for non-targeting prediction tools.",
+predictionBox:AddLabel({
+    Text = "Prediction caches enemy movement each Heartbeat for the M1 cue and distance calculations. A player-targeting aimbot is not included.",
     DoesWrap = true,
 })
 
@@ -1398,6 +1511,8 @@ local safetyBox = Tabs.Other:AddRightGroupbox("Safety")
 local function disableAll()
     autoBlockEnabled = false
     hdtEnabled = false
+    m1BoxEnabled = false
+    clearAllM1Boxes()
     autoMinigames = false
     autoQTE = false
     setInfiniteStamina(false)
@@ -1411,8 +1526,7 @@ local function disableAll()
     end
     for killer in pairs(killerStates) do clearKillerState(killer) end
     table.clear(pendingAttacks)
-    destroy(rangePart)
-    rangePart = nil
+    clearAllM1Boxes()
 end
 
 safetyBox:AddButton({
@@ -1440,31 +1554,6 @@ track(RunService.Heartbeat:Connect(function()
     refreshVelocityCache()
 
     if autoBlockEnabled and not isPlayerKiller() then
-        local myRoot = getRoot(Character)
-        if myRoot then
-            if autoBlockVisualizer then
-                if not rangePart or not rangePart.Parent then
-                    rangePart = Instance.new("Part")
-                    rangePart.Name = "RageHub_BlockRange"
-                    rangePart.Shape = Enum.PartType.Ball
-                    rangePart.Anchored = true
-                    rangePart.CanCollide = false
-                    rangePart.CanTouch = false
-                    rangePart.CanQuery = false
-                    rangePart.CastShadow = false
-                    rangePart.Material = Enum.Material.Neon
-                    rangePart.Color = Color3.fromRGB(226, 35, 56)
-                    rangePart.Transparency = 0.9
-                    rangePart.Parent = workspace
-                end
-                rangePart.Size = Vector3.new(autoBlockDistance * 2, autoBlockDistance * 2, autoBlockDistance * 2)
-                rangePart.CFrame = myRoot.CFrame
-            else
-                destroy(rangePart)
-                rangePart = nil
-            end
-        end
-
         local now = os.clock()
         for killer, cue in pairs(pendingAttacks) do
             if not killer or not killer.Parent or now > cue.Expires then
@@ -1473,9 +1562,6 @@ track(RunService.Heartbeat:Connect(function()
                 pendingAttacks[killer] = nil
             end
         end
-    else
-        destroy(rangePart)
-        rangePart = nil
     end
 
     if autoMinigames and autoQTE then
@@ -1488,7 +1574,6 @@ track(LocalPlayer.CharacterAdded:Connect(function(character)
     Character = character
     PlayerGui = safeWait(LocalPlayer, "PlayerGui", 5)
     if ghostEnabled then task.defer(applyGhostToCharacter, character) end
-    task.defer(hookLocalBlockAnimation, character)
 end))
 
 track(LocalPlayer.CharacterRemoving:Connect(function(character)
@@ -1497,15 +1582,17 @@ end))
 
 if Killers then
     track(Killers.ChildAdded:Connect(function(killer)
-        if autoBlockEnabled then task.defer(hookKiller, killer) end
+        if shouldWatchKillerAttacks() then task.defer(hookKiller, killer) end
     end))
     track(Killers.ChildRemoved:Connect(function(killer)
         clearKillerState(killer)
     end))
 end
 
---// Local animation watcher used by HDT
-hookLocalBlockAnimation(Character)
+--// Start attack watchers so the M1 box works even before Auto Parry is enabled.
+if Killers then
+    for _, killer in ipairs(Killers:GetChildren()) do hookKiller(killer) end
+end
 
 --// Cleanup on UI unload
 Library:OnUnload(function()
