@@ -2,100 +2,45 @@
     SIMPLE HUB | FORSAKEN
     Rayfield Gen2 | Grey theme | Mobile-friendly
 
-    Notes:
-    - No key system.
-    - No user-identifying telemetry or webhooks.
-    - The only downloaded code dependency is the Rayfield Gen2 UI library.
-    - Features restore local changes and disconnect their own connections on unload.
+    Included tabs: Auto Block, Aimbot, Silent Aim, Stamina Editor, Killers, Save / Load.
+    Aimbot uses Guesting Hub M1 animation locks; Silent Aim includes Jane Doe and Dusekkar handlers.
+    Auto Block detection is box-only. No animation, sound, name, or ID detector is used
+    by Auto Block. HDT has its own local block-animation trigger, matching the requested
+    Guesting Hub-style HDT behavior, with restoration guards for PrimaryPart and velocity.
 ]]
 
 --// Services
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
-local simulationSignal = RunService.PreSimulation or RunService.Heartbeat
-local HttpService = game:GetService("HttpService")
-local TeleportService = game:GetService("TeleportService")
 local UserInputService = game:GetService("UserInputService")
-local Lighting = game:GetService("Lighting")
-local Stats = game:GetService("Stats")
+local HttpService = game:GetService("HttpService")
 local LocalPlayer = Players.LocalPlayer
-
 if not LocalPlayer then
-    warn("[Simple Hub] LocalPlayer was not available.")
+    warn("[Simple Hub] LocalPlayer is unavailable.")
     return
 end
 
---// Load the official Rayfield Gen2 stable library immediately after service acquisition.
+--// Rayfield Gen2
 local RAYFIELD_URL = "https://sirius.menu/gen2"
-local rayfieldLoadOk, Rayfield = pcall(function()
-    assert(type(loadstring) == "function", "This executor does not provide loadstring")
+local loaded, Rayfield = pcall(function()
+    assert(type(loadstring) == "function", "Executor does not provide loadstring")
     local source = game:HttpGet(RAYFIELD_URL)
-    assert(type(source) == "string" and #source > 10000, "Rayfield Gen2 source download failed or was incomplete")
+    assert(type(source) == "string" and #source > 10000, "Rayfield Gen2 download was incomplete")
     local compile, compileError = loadstring(source)
-    assert(type(compile) == "function", tostring(compileError or "Rayfield Gen2 did not compile"))
+    assert(type(compile) == "function", tostring(compileError or "Rayfield compile failed"))
     local library = compile()
-    assert(type(library) == "table" and type(library.CreateWindow) == "function", "Downloaded file is not Rayfield Gen2")
+    assert(type(library) == "table" and type(library.CreateWindow) == "function", "Invalid Rayfield Gen2 library")
     return library
 end)
-if not rayfieldLoadOk then
-    warn("[Simple Hub] Rayfield Gen2 failed to load: " .. tostring(Rayfield))
+if not loaded then
+    warn("[Simple Hub] Rayfield Gen2 failed: " .. tostring(Rayfield))
     return
 end
 
---// Small utilities
-local function safeFind(parent, name)
-    if not parent then return nil end
-    local ok, result = pcall(function() return parent:FindFirstChild(name) end)
-    return ok and result or nil
-end
-
-local function safeWait(parent, name, timeout)
-    if not parent then return nil end
-    local found = safeFind(parent, name)
-    if found then return found end
-    local ok, result = pcall(function() return parent:WaitForChild(name, timeout or 5) end)
-    return ok and result or nil
-end
-
-local function disconnect(connection)
-    if connection then
-        pcall(function() connection:Disconnect() end)
-    end
-end
-
-local function destroy(instance)
-    if instance then pcall(function() instance:Destroy() end) end
-end
-
-local function safeCall(fn, ...)
-    if type(fn) ~= "function" then return false end
-    local ok, result = pcall(fn, ...)
-    return ok, result
-end
-
-local function clampNumber(value, minimum, maximum, fallback)
-    local number = tonumber(value)
-    if not number then return fallback end
-    return math.clamp(number, minimum, maximum)
-end
-
-local unloading = false
-local globalConnections = {}
-local function track(connection)
-    if connection then
-        globalConnections[#globalConnections + 1] = connection
-    end
-    return connection
-end
-
---// Rayfield Gen2 grey interface
 local grayTheme = {
     CornerRoundness = UDim.new(0, 16),
-    WindowColor = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, Color3.fromRGB(31, 31, 33)),
-        ColorSequenceKeypoint.new(1, Color3.fromRGB(18, 18, 20)),
-    }),
+    WindowColor = ColorSequence.new(Color3.fromRGB(31, 31, 33), Color3.fromRGB(18, 18, 20)),
     ShadowColor = Color3.fromRGB(8, 8, 9),
     ElementStroke = Color3.fromRGB(63, 63, 66),
     ElementGradient = ColorSequence.new(Color3.fromRGB(43, 43, 46), Color3.fromRGB(35, 35, 38)),
@@ -141,7 +86,7 @@ local grayTheme = {
     ErrorStrokeColor = Color3.fromRGB(225, 85, 85),
 }
 
-local windowOk, Window = pcall(function()
+local windowOK, Window = pcall(function()
     return Rayfield:CreateWindow({
         name = "Simple Hub",
         subtitle = "FORSAKEN  |  MOBILE",
@@ -156,68 +101,106 @@ local windowOk, Window = pcall(function()
         },
     })
 end)
-if not windowOk or not Window then
-    warn("[Simple Hub] Rayfield Gen2 window creation failed: " .. tostring(Window))
+if not windowOK or not Window then
+    warn("[Simple Hub] Window creation failed: " .. tostring(Window))
     return
 end
 
--- Create the window before any character/game-folder waits so the UI appears immediately.
-local Character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
-local PlayerGui = safeWait(LocalPlayer, "PlayerGui", 8)
+--// Utilities
+local unloading = false
+local globalConnections = {}
+local function track(connection)
+    if connection then
+        globalConnections[#globalConnections + 1] = connection
+    end
+    return connection
+end
 
-local function notify(title, description, duration)
+local function disconnect(connection)
+    if connection then
+        pcall(function() connection:Disconnect() end)
+    end
+end
+
+local function destroy(instance)
+    if instance then
+        pcall(function() instance:Destroy() end)
+    end
+end
+
+local function safeFind(parent, childName)
+    if not parent then return nil end
+    local ok, result = pcall(function() return parent:FindFirstChild(childName) end)
+    return ok and result or nil
+end
+
+local function safeWait(parent, childName, timeout)
+    if not parent then return nil end
+    local current = safeFind(parent, childName)
+    if current then return current end
+    local ok, result = pcall(function() return parent:WaitForChild(childName, timeout or 4) end)
+    return ok and result or nil
+end
+
+local function clamp(value, minimum, maximum, fallback)
+    local number = tonumber(value)
+    if not number then return fallback end
+    return math.clamp(number, minimum, maximum)
+end
+
+local function notify(title, content, duration)
     pcall(function()
-        Window:Notify({
-            title = title or "Simple Hub",
-            content = description or "",
-            duration = duration or 3,
-        })
+        Window:Notify({ title = title or "Simple Hub", content = content or "", duration = duration or 3 })
     end)
 end
 
---// Forsaken references (bounded waits so the script does not hang in the wrong game)
-local Map = safeWait(workspace, "Map", 6)
-local PlayersFolder = safeWait(workspace, "Players", 6)
-local Ragdolls = safeWait(workspace, "Ragdolls", 4)
-local Assets = safeWait(ReplicatedStorage, "Assets", 6)
-local Modules = safeWait(ReplicatedStorage, "Modules", 6)
-local Systems = safeWait(ReplicatedStorage, "Systems", 6)
-local Ingame = Map and safeWait(Map, "Ingame", 4)
+-- Create the UI before waiting for character or round folders.
+local Character = LocalPlayer.Character
+local PlayerGui = safeFind(LocalPlayer, "PlayerGui")
+
+--// Forsaken references
+local PlayersFolder = safeWait(workspace, "Players", 5)
 local Killers = PlayersFolder and safeWait(PlayersFolder, "Killers", 4)
 local Survivors = PlayersFolder and safeWait(PlayersFolder, "Survivors", 4)
-local Spectating = PlayersFolder and safeWait(PlayersFolder, "Spectating", 4)
-
-local NetworkFolder = Modules and safeWait(Modules, "Network", 4)
-local NetworkModuleFolder = NetworkFolder and safeWait(NetworkFolder, "Network", 4)
-local RemoteEvent = NetworkModuleFolder and safeWait(NetworkModuleFolder, "RemoteEvent", 4)
+local Modules = safeWait(ReplicatedStorage, "Modules", 5)
+local Systems = safeWait(ReplicatedStorage, "Systems", 5)
+local NetworkFolder = Modules and safeFind(Modules, "Network")
+local NetworkModule = NetworkFolder and safeFind(NetworkFolder, "Network")
+local RemoteEvent = NetworkModule and safeFind(NetworkModule, "RemoteEvent")
+local Assets = safeFind(ReplicatedStorage, "Assets")
 
 local function getRoot(model)
     if not model then return nil end
     return safeFind(model, "HumanoidRootPart") or model.PrimaryPart
 end
 
+local function getDetectionPart(model)
+    if not model then return nil end
+    local direct = safeFind(model, "QueryHitbox")
+    if direct and direct:IsA("BasePart") then return direct end
+    for _, child in ipairs(model:GetChildren()) do
+        local nested = safeFind(child, "QueryHitbox")
+        if nested and nested:IsA("BasePart") then return nested end
+    end
+    return getRoot(model)
+end
+
 local function isPlayerKiller()
     return Character ~= nil and Killers ~= nil and Character.Parent == Killers
 end
 
-local function isInRoundAsSurvivor()
+local function isPlayerSurvivor()
     return Character ~= nil and Survivors ~= nil and Character.Parent == Survivors
 end
 
-local function isSpectating()
-    if not Character then return true end
-    if Spectating and Character:IsDescendantOf(Spectating) then return true end
-    return Character.Parent == workspace
+local function extractDigits(value)
+    return tostring(value or ""):match("%d+")
 end
 
---// Ability packet helper
+--// Ability remote helper
 local function encodeAbility(abilityName)
-    if type(abilityName) ~= "string" or #abilityName < 1 or #abilityName > 64 then
-        return nil
-    end
-    if not buffer or type(buffer.create) ~= "function" then
-        return nil
-    end
+    if type(abilityName) ~= "string" or abilityName == "" then return nil end
+    if not buffer or type(buffer.create) ~= "function" then return nil end
     local ok, packet = pcall(function()
         local data = buffer.create(5 + #abilityName)
         buffer.writeu8(data, 0, 3)
@@ -232,517 +215,194 @@ local function fireAbility(abilityName)
     if not RemoteEvent or not RemoteEvent:IsA("RemoteEvent") then return false end
     local packet = encodeAbility(abilityName)
     if not packet then return false end
-    local ok = pcall(function()
+    return pcall(function()
         RemoteEvent:FireServer("UseActorAbility", { packet })
     end)
-    return ok
 end
 
---// Per-frame movement cache shared by prediction and Auto Block.
-local velocityCache = setmetatable({}, { __mode = "k" })
-local predictionLead = 0.30
-local predictionEnabled = true
-local velocityFrameTime = 0
-
-local function refreshVelocityCache()
-    velocityFrameTime = os.clock()
-    table.clear(velocityCache)
-    local function capture(folder)
-        if not folder then return end
-        for _, model in ipairs(folder:GetChildren()) do
-            local root = getRoot(model)
-            if root and root:IsA("BasePart") then
-                velocityCache[root] = {
-                    Position = root.Position,
-                    Velocity = root.AssemblyLinearVelocity,
-                    FrameTime = velocityFrameTime,
-                }
-            end
-        end
-    end
-    capture(Killers)
-    capture(Survivors)
-end
-
-local function predictPosition(part)
-    if not part or not part:IsA("BasePart") then return nil end
-    if not predictionEnabled then return part.Position end
-    local snapshot = velocityCache[part]
-    local position = snapshot and snapshot.Position or part.Position
-    local velocity = snapshot and snapshot.Velocity or part.AssemblyLinearVelocity
-    return position + velocity * predictionLead
-end
-
---// ESP system
-local ESP = {}
-local ESPColors = {
-    Killers = Color3.fromRGB(255, 65, 75),
-    Survivors = Color3.fromRGB(255, 115, 135),
-    Generators = Color3.fromRGB(255, 175, 75),
-    Items = Color3.fromRGB(255, 225, 100),
-    Traps = Color3.fromRGB(190, 100, 255),
-    Minions = Color3.fromRGB(255, 145, 70),
-    Contracts = Color3.fromRGB(255, 90, 150),
-    Sprays = Color3.fromRGB(0, 225, 235),
-}
-
-local function getAdornee(instance)
-    if not instance then return nil end
-    if instance:IsA("BasePart") then return instance end
-    if instance:IsA("Tool") then
-        return safeFind(instance, "Handle") or instance:FindFirstChildWhichIsA("BasePart")
-    end
-    return instance.PrimaryPart
-        or safeFind(instance, "HumanoidRootPart")
-        or instance:FindFirstChildWhichIsA("BasePart", true)
-end
-
-local function createESP(instance, color)
-    if not instance or not instance.Parent then return nil end
-    local highlight = Instance.new("Highlight")
-    highlight.Name = "SimpleHub_ESP"
-    highlight.Adornee = instance
-    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-    highlight.FillColor = color
-    highlight.OutlineColor = color
-    highlight.FillTransparency = 0.82
-    highlight.OutlineTransparency = 0.12
-    highlight.Parent = workspace
-
-    local billboard
-    local adornee = getAdornee(instance)
-    if adornee then
-        billboard = Instance.new("BillboardGui")
-        billboard.Name = "SimpleHub_Label"
-        billboard.Adornee = adornee
-        billboard.AlwaysOnTop = true
-        billboard.Size = UDim2.fromOffset(150, 22)
-        billboard.StudsOffset = Vector3.new(0, 2.8, 0)
-        billboard.MaxDistance = 1500
-        billboard.Parent = PlayerGui or safeWait(LocalPlayer, "PlayerGui", 5)
-
-        local label = Instance.new("TextLabel")
-        label.BackgroundTransparency = 1
-        label.Size = UDim2.fromScale(1, 1)
-        label.Font = Enum.Font.GothamSemibold
-        label.TextSize = 12
-        label.TextColor3 = color
-        label.TextStrokeColor3 = Color3.new(0, 0, 0)
-        label.TextStrokeTransparency = 0.2
-        label.Text = instance.Name
-        label.Parent = billboard
-    end
-    return { Highlight = highlight, Billboard = billboard }
-end
-
-local function makeESPSystem(category, container, validator)
-    if not container then return nil end
-    local system = { Items = {}, Connections = {}, InstanceConnections = {}, Color = ESPColors[category] }
-
-    local function remove(instance)
-        local record = system.Items[instance]
-        if not record then return end
-        destroy(record.Highlight)
-        destroy(record.Billboard)
-        disconnect(system.InstanceConnections[instance])
-        system.InstanceConnections[instance] = nil
-        system.Items[instance] = nil
-    end
-
-    local function add(instance)
-        if unloading or not instance or system.Items[instance] then return end
-        local ok, valid = pcall(validator, instance)
-        if not ok or not valid then return end
-        local record = createESP(instance, system.Color)
-        if not record then return end
-        system.Items[instance] = record
-        system.InstanceConnections[instance] = instance.AncestryChanged:Connect(function(_, parent)
-            if parent == nil then remove(instance) end
-        end)
-    end
-
-    for _, child in ipairs(container:GetChildren()) do add(child) end
-    for _, child in ipairs(container:GetDescendants()) do add(child) end
-    system.Connections[#system.Connections + 1] = container.DescendantAdded:Connect(function(child)
-        task.defer(add, child)
-    end)
-
-    function system:SetColor(color)
-        self.Color = color
-        for _, record in pairs(self.Items) do
-            if record.Highlight then
-                record.Highlight.FillColor = color
-                record.Highlight.OutlineColor = color
-            end
-            local label = record.Billboard and record.Billboard:FindFirstChildOfClass("TextLabel")
-            if label then label.TextColor3 = color end
-        end
-    end
-
-    function system:Cleanup()
-        for _, connection in ipairs(self.Connections) do disconnect(connection) end
-        for instance in pairs(self.Items) do remove(instance) end
-        for instance, connection in pairs(self.InstanceConnections) do
-            disconnect(connection)
-            self.InstanceConnections[instance] = nil
-        end
-        table.clear(self.Connections)
-    end
-
-    return system
-end
-
-local function setESP(category, enabled, container, validator)
-    if ESP[category] then
-        ESP[category]:Cleanup()
-        ESP[category] = nil
-    end
-    if enabled then
-        if not container then
-            notify("ESP", category .. " folder is not available in this game version.", 4)
-            return
-        end
-        ESP[category] = makeESPSystem(category, container, validator)
-    end
-end
-
---// Stamina (restore the original module setting on disable)
-local staminaEnabled = false
-local staminaModule = nil
-local originalStaminaLossDisabled = nil
-
-local function getSprintingModule()
-    local characterSystems = Systems and safeFind(Systems, "Character")
-    local gameSystems = characterSystems and safeFind(characterSystems, "Game")
-    local sprintingScript = gameSystems and safeFind(gameSystems, "Sprinting")
-    if not sprintingScript or not sprintingScript:IsA("ModuleScript") then return nil end
-    local ok, result = pcall(require, sprintingScript)
-    if ok and type(result) == "table" then return result end
-    return nil
-end
-
-local function setInfiniteStamina(enabled)
-    staminaEnabled = enabled
-    if not enabled then
-        if staminaModule and originalStaminaLossDisabled ~= nil then
-            pcall(function()
-                staminaModule.StaminaLossDisabled = originalStaminaLossDisabled
-            end)
-        end
-        return
-    end
-
-    staminaModule = getSprintingModule()
-    if not staminaModule then
-        staminaEnabled = false
-        notify("Stamina", "The stamina module is unavailable.", 4)
-        return
-    end
-
-    originalStaminaLossDisabled = staminaModule.StaminaLossDisabled
-    task.spawn(function()
-        while staminaEnabled and not unloading do
-            local ok = pcall(function()
-                staminaModule.StaminaLossDisabled = true
-                local maxStamina = tonumber(staminaModule.MaxStamina) or 100
-                staminaModule.Stamina = maxStamina
-            end)
-            if not ok then break end
-            task.wait(0.4)
-        end
-        if staminaModule and originalStaminaLossDisabled ~= nil then
-            pcall(function()
-                staminaModule.StaminaLossDisabled = originalStaminaLossDisabled
-            end)
-        end
-    end)
-end
-
--- User-provided sound start IDs. These run alongside the config-derived name/ID detector.
-local sound_blockstart = {
-    ["rbxassetid://132298811847315"] = true, ["rbxassetid://81114852524420"] = true,
-    ["rbxassetid://123825742002486"] = true, ["rbxassetid://116616310968045"] = true,
-    ["rbxassetid://102808968188291"] = true, ["rbxassetid://117828699507982"] = true,
-    ["rbxassetid://125854302746190"] = true, ["rbxassetid://18568553101"] = true,
-    ["rbxassetid://95135835034592"] = true, ["rbxassetid://135209101640984"] = true,
-    ["rbxassetid://91165993312513"] = true, ["rbxassetid://82772022662025"] = true,
-}
-
-local function isBlockStartSound(soundId)
-    local digits = tostring(soundId or ""):match("%d+")
-    return digits ~= nil and sound_blockstart["rbxassetid://" .. digits] == true
-end
-
---// Auto Block asset sets: name-filtered detection (no hardcoded animation/sound ID list)
-local blockAnimationIds = {}
-local blockSoundIds = {}
-local blockAnimationNames = {}
-local blockSoundNames = {}
-local blockM1AnimationIds = {}
-local blockM1SoundIds = {}
-local BLOCK_ABILITY_NAMES = {
-    "PERFORATING", "LACERATE", "EVISCERATE", "CARVING SLASH",
-    "STAB", "TAG", "SLASH", "ENRAGED SLASH",
-}
-local BLOCK_NAMES_LOWER = {}
-for _, name in ipairs(BLOCK_ABILITY_NAMES) do
-    BLOCK_NAMES_LOWER[string.lower(name)] = true
-end
-
-local function nameMatchesBlock(raw)
-    if type(raw) ~= "string" or raw == "" then return false end
-    local lower = string.lower(raw)
-    for blockName in pairs(BLOCK_NAMES_LOWER) do
-        if string.find(lower, blockName, 1, true) then return true end
-    end
-    return false
-end
-
-local function isM1AttackName(raw)
-    if type(raw) ~= "string" or raw == "" then return false end
-    local lower = string.lower(raw)
-    local compact = string.gsub(lower, "[%s_%-]", "")
-    return compact == "m1"
-        or compact == "attack"
-        or compact == "swing"
-        or string.find(compact, "basicattack", 1, true) ~= nil
-        or string.find(compact, "primaryattack", 1, true) ~= nil
-        or string.find(compact, "attack1", 1, true) ~= nil
-        or string.find(compact, "m1attack", 1, true) ~= nil
-        or string.find(compact, "attackm1", 1, true) ~= nil
-end
-
-local function extractAnimIds(value, output, visited)
-    output = output or {}
-    visited = visited or {}
-    if type(value) == "string" then
-        for id in string.gmatch(value, "%d+") do output[id] = true end
-    elseif type(value) == "number" then
-        output[tostring(math.floor(value))] = true
-    elseif type(value) == "table" then
-        if visited[value] then return output end
-        visited[value] = true
-        local direct = value.AnimationId or value.SoundId or value.Id or value.AssetId
-        if type(direct) == "string" or type(direct) == "number" then
-            extractAnimIds(direct, output, visited)
-        end
-        for key, nested in pairs(value) do
-            if key ~= "AnimationId" and key ~= "SoundId" and key ~= "Id" and key ~= "AssetId" then
-                if type(nested) == "string" or type(nested) == "number" or type(nested) == "table" then
-                    extractAnimIds(nested, output, visited)
-                end
-            end
-        end
-    end
-    return output
-end
-
-local BLOCK_SOUND_FIELDS = { "Sounds", "Sound", "SFX", "Sfx", "SoundEffects", "SoundIds" }
-local function collectBlockAssets(config)
-    if type(config) ~= "table" then return end
-    if type(config.Animations) == "table" then
-        for name, value in pairs(config.Animations) do
-            if isM1AttackName(name) then
-                for id in pairs(extractAnimIds(value)) do blockM1AnimationIds[id] = true end
-            elseif nameMatchesBlock(name) then
-                blockAnimationNames[string.lower(name)] = true
-                for id in pairs(extractAnimIds(value)) do blockAnimationIds[id] = true end
-            end
-        end
-    end
-    for _, field in ipairs(BLOCK_SOUND_FIELDS) do
-        local sounds = config[field]
-        if type(sounds) == "table" then
-            for name, value in pairs(sounds) do
-                if isM1AttackName(name) then
-                    for id in pairs(extractAnimIds(value)) do blockM1SoundIds[id] = true end
-                elseif nameMatchesBlock(name) then
-                    blockSoundNames[string.lower(name)] = true
-                    for id in pairs(extractAnimIds(value)) do blockSoundIds[id] = true end
-                end
-            end
-        end
-    end
-end
-
-local function scanKillerFolder(folder)
-    if not folder then return end
-    for _, item in ipairs(folder:GetChildren()) do
-        if item:IsA("Folder") or item:IsA("Model") then
-            for _, configName in ipairs({ "Config", "Behavior" }) do
-                local module = item:FindFirstChild(configName)
-                if module and module:IsA("ModuleScript") then
-                    local ok, config = pcall(require, module)
-                    if ok then collectBlockAssets(config) end
-                end
-            end
-        end
-    end
-end
-
-local function reloadBlockAssets()
-    table.clear(blockAnimationIds)
-    table.clear(blockSoundIds)
-    table.clear(blockAnimationNames)
-    table.clear(blockSoundNames)
-    table.clear(blockM1AnimationIds)
-    table.clear(blockM1SoundIds)
-    if not Assets then
-        notify("Auto Block", "Forsaken Assets folder is unavailable. Name-filtered asset scan skipped.", 4)
-        return
-    end
-    scanKillerFolder(Assets:FindFirstChild("Killers"))
-    local skins = Assets:FindFirstChild("Skins")
-    local skinKillers = skins and skins:FindFirstChild("Killers")
-    if skinKillers then
-        for _, base in ipairs(skinKillers:GetChildren()) do
-            scanKillerFolder(base)
-        end
-    end
-    local animationCount, soundCount, m1Count = 0, 0, 0
-    for _ in pairs(blockAnimationIds) do animationCount += 1 end
-    for _ in pairs(blockSoundIds) do soundCount += 1 end
-    for _ in pairs(blockM1AnimationIds) do m1Count += 1 end
-    for _ in pairs(blockM1SoundIds) do m1Count += 1 end
-    notify("Auto Block", string.format("Loaded %d ability cues and %d M1 cues.", animationCount + soundCount, m1Count), 4)
-end
-
---// Auto Block state and detection
+--// Auto Block: ONE detector only = local player position inside the killer's box.
 local autoBlockEnabled = false
-local autoBlockMode = "Block"
-local autoBlockDistance = 15
--- No artificial reaction wait: this is only a tiny duplicate-event guard.
-local autoBlockCooldown = 0.03
-local soundWindow = 0.15
-local requireFacing = false
-local facingDot = -0.1
-local wallCheck = false
-local customRange = false
-local customFront = 12
-local customSide = 12
-local customHeight = 8
-local m1BoxEnabled = true
-local m1BoxLifetime = 0.35
-local m1BoxFrontOffset = 3
-local m1BoxWidth = 8
-local m1BoxHeight = 6
-local m1BoxDepth = 8
-local m1Boxes = {}
-local hdtEnabled = false
-local hdtDuration = 0.25
-local hdtCooldown = 0.10
-local hdtFrontOffset = 3
+local boxCheckEnabled = true
+local blockMode = "Block"
+local blockCooldown = 0.12
+local boxFront = 12
+local boxSide = 12
+local boxHeight = 8
+local boxVerticalOffset = 0
+local boxTransparency = 0.58
+local boxAdornments = {}
+local wasInsideBox = {}
 local lastBlockAt = 0
-local lastHDTAt = 0
-local pendingAttacks = {}
-local killerStates = {}
-local activeHDT = nil
 
-local function getKillerRoot(killer)
-    return getRoot(killer) or safeFind(killer, "QueryHitbox")
+local function clearBox(killer)
+    if not killer then return end
+    local adornment = boxAdornments[killer]
+    if adornment then destroy(adornment) end
+    boxAdornments[killer] = nil
+    wasInsideBox[killer] = nil
 end
 
-local function shouldWatchKillerAttacks()
-    return autoBlockEnabled or hdtEnabled or m1BoxEnabled
+local function clearAllBoxes()
+    for killer in pairs(boxAdornments) do clearBox(killer) end
+    table.clear(wasInsideBox)
 end
 
-local function clearM1Box(killer)
-    local box = m1Boxes[killer]
-    if box then destroy(box) end
-    m1Boxes[killer] = nil
-end
-
-local function clearAllM1Boxes()
-    for killer in pairs(m1Boxes) do clearM1Box(killer) end
-end
-
-local function createM1Box(killer)
-    if not m1BoxEnabled or not killer or not killer.Parent then return end
-    local root = getKillerRoot(killer)
-    if not root or not root:IsA("BasePart") then return end
-
-    clearM1Box(killer)
-    local box = Instance.new("BoxHandleAdornment")
-    box.Name = "SimpleHub_M1Hitbox"
-    box.Adornee = root
-    box.Size = Vector3.new(m1BoxWidth, m1BoxHeight, m1BoxDepth)
-    box.CFrame = CFrame.new(0, 0, -(m1BoxFrontOffset + (m1BoxDepth / 2)))
-    box.Color3 = Color3.fromRGB(255, 45, 60)
-    box.Transparency = 0.22
-    box.AlwaysOnTop = true
-    box.ZIndex = 10
-    box.Visible = true
-    box.Parent = workspace
-    m1Boxes[killer] = box
-
-    local lifetime = clampNumber(m1BoxLifetime, 0.1, 0.7, 0.35)
-    task.delay(lifetime, function()
-        if m1Boxes[killer] == box then
-            m1Boxes[killer] = nil
-            destroy(box)
-        end
-    end)
-end
-
-local function inCustomBox(killerRoot, localPosition, predictedPosition)
-    local rootCF = predictedPosition and (CFrame.new(predictedPosition) * killerRoot.CFrame.Rotation) or killerRoot.CFrame
-    local boxCF = rootCF * CFrame.new(0, 0, -(customFront / 2))
-    local localPoint = boxCF:PointToObjectSpace(localPosition)
-    return math.abs(localPoint.X) <= customSide / 2
-        and math.abs(localPoint.Y) <= customHeight / 2
-        and math.abs(localPoint.Z) <= customFront / 2
-end
-
-local function hasLineOfSight(localRoot, killerRoot, localCharacter, killer)
-    if not wallCheck then return true end
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = { localCharacter, killer }
-    params.IgnoreWater = true
-    local direction = killerRoot.Position - localRoot.Position
-    local ok, result = pcall(function()
-        return workspace:Raycast(localRoot.Position + Vector3.new(0, 1.5, 0), direction, params)
-    end)
-    if not ok or not result then return true end
-    return result.Instance == killerRoot or result.Instance:IsDescendantOf(killer)
-end
-
-local function passesFacing(localRoot, killerRoot)
-    if not requireFacing then return true end
-    local direction = localRoot.Position - killerRoot.Position
-    direction = Vector3.new(direction.X, 0, direction.Z)
-    if direction.Magnitude < 0.05 then return true end
-    local look = killerRoot.CFrame.LookVector
-    look = Vector3.new(look.X, 0, look.Z)
-    if look.Magnitude < 0.05 then return true end
-    return look.Unit:Dot(direction.Unit) >= facingDot
-end
-
-local function withinBlockRange(localRoot, killer, killerRoot)
-    local predicted = predictPosition(killerRoot) or killerRoot.Position
-    if customRange then
-        local queryPart = safeFind(killer, "QueryHitbox")
-        if queryPart and queryPart:IsA("BasePart") then
-            return inCustomBox(queryPart, localRoot.Position, predicted)
-        end
-        return inCustomBox(killerRoot, localRoot.Position, predicted)
+local function updateBoxAdornment(killer)
+    if not autoBlockEnabled or not boxCheckEnabled or not killer or not killer.Parent then
+        clearBox(killer)
+        return
     end
-    return (predicted - localRoot.Position).Magnitude <= autoBlockDistance
+    local base = getDetectionPart(killer)
+    if not base or not base:IsA("BasePart") then
+        clearBox(killer)
+        return
+    end
+
+    local adornment = boxAdornments[killer]
+    if adornment and adornment.Adornee ~= base then
+        destroy(adornment)
+        adornment = nil
+        boxAdornments[killer] = nil
+    end
+    if not adornment then
+        adornment = Instance.new("BoxHandleAdornment")
+        adornment.Name = "SimpleHub_BoxCheck"
+        adornment.Adornee = base
+        adornment.AlwaysOnTop = true
+        adornment.ZIndex = 10
+        adornment.Color3 = Color3.fromRGB(225, 225, 230)
+        adornment.Transparency = boxTransparency
+        adornment.Parent = base
+        boxAdornments[killer] = adornment
+    end
+    adornment.Size = Vector3.new(boxSide, boxHeight, boxFront)
+    adornment.CFrame = CFrame.new(0, boxVerticalOffset, -(boxFront / 2))
+    adornment.Transparency = boxTransparency
 end
 
-local function getNearestLivingKiller()
-    if not Killers then return nil end
-    local myRoot = getRoot(Character)
-    if not myRoot then return nil end
-    local nearest, nearestDistance = nil, math.huge
+local function isPositionInsideBox(base, worldPosition)
+    if not base or not worldPosition then return false end
+    local boxCFrame = base.CFrame * CFrame.new(0, boxVerticalOffset, -(boxFront / 2))
+    local localPoint = boxCFrame:PointToObjectSpace(worldPosition)
+    return math.abs(localPoint.X) <= boxSide / 2
+        and math.abs(localPoint.Y) <= boxHeight / 2
+        and math.abs(localPoint.Z) <= boxFront / 2
+end
+
+local function setAutoBlock(value)
+    autoBlockEnabled = value
+    if not value then
+        clearAllBoxes()
+        return
+    end
+    if not Killers then
+        autoBlockEnabled = false
+        notify("Auto Block", "The workspace Players/Killers folder was not found.", 4)
+        return
+    end
     for _, killer in ipairs(Killers:GetChildren()) do
-        if killer:IsA("Model") and killer ~= Character then
-            local humanoid = killer:FindFirstChildOfClass("Humanoid")
-            local root = getKillerRoot(killer)
-            if root and (not humanoid or humanoid.Health > 0) then
-                local distance = (root.Position - myRoot.Position).Magnitude
+        updateBoxAdornment(killer)
+    end
+    notify("Auto Block", "Box-only detection enabled. No animation, sound, name, or ID checks are used.", 4)
+end
+
+local function setBoxCheck(value)
+    boxCheckEnabled = value
+    if not value then
+        clearAllBoxes()
+    elseif autoBlockEnabled and Killers then
+        for _, killer in ipairs(Killers:GetChildren()) do updateBoxAdornment(killer) end
+    end
+end
+
+--// Auto Punch: listens for the Guest parry-success callback, then presses Punch after the chosen delay.
+local autoPunchEnabled = false
+local punchDelay = 0.35
+local networkTable = nil
+local originalSetConnection = nil
+local wrappedSetConnection = nil
+local autoPunchHookInstalled = false
+
+local function installAutoPunchHook()
+    if autoPunchHookInstalled then return true end
+    if not NetworkModule or not NetworkModule:IsA("ModuleScript") then return false end
+    local ok, network = pcall(require, NetworkModule)
+    if not ok or type(network) ~= "table" or type(network.SetConnection) ~= "function" then return false end
+
+    networkTable = network
+    originalSetConnection = network.SetConnection
+    wrappedSetConnection = function(self, connectionName, remoteType, callback, ...)
+        if connectionName == (LocalPlayer.Name .. "1337ParryIcon") and remoteType == "REMOTE_EVENT" and type(callback) == "function" then
+            local wrappedCallback = function(success, ...)
+                local results = table.pack(pcall(callback, success, ...))
+                if success and autoPunchEnabled and Character and Character.Name == "Guest1337" then
+                    task.delay(punchDelay, function()
+                        if not unloading and autoPunchEnabled and Character and Character.Name == "Guest1337" then
+                            fireAbility("Punch")
+                        end
+                    end)
+                end
+                if results[1] then
+                    return table.unpack(results, 2, results.n)
+                end
+            end
+            return originalSetConnection(self, connectionName, remoteType, wrappedCallback, ...)
+        end
+        return originalSetConnection(self, connectionName, remoteType, callback, ...)
+    end
+
+    local patched = pcall(function() network.SetConnection = wrappedSetConnection end)
+    autoPunchHookInstalled = patched
+    return patched
+end
+
+local function setAutoPunch(value)
+    autoPunchEnabled = value
+    if value and not installAutoPunchHook() then
+        notify("Auto Punch", "The parry-success callback hook is unavailable in this executor/game version.", 5)
+    end
+end
+
+--// HDT: Guesting Hub-style local block-animation trigger with guaranteed restoration.
+local hdtEnabled = false
+local hdtDuration = 0.30
+local hdtFrontOffset = 3
+local activeHDT = nil
+local hdtAnimatorConnection = nil
+local hdtCharacterConnection = nil
+
+local blockAnimationIds = {
+    ["72722244508749"] = true,
+    ["96959123077498"] = true,
+    ["99625520747974"] = true,
+    ["72182155407310"] = true,
+    ["95802026624883"] = true,
+    ["87547792346658"] = true,
+    ["88557287105521"] = true,
+    ["82605295530067"] = true,
+    ["115706752305794"] = true,
+    ["98105697395689"] = true,
+    ["88287038085804"] = true,
+    ["100926346851492"] = true,
+    ["140671644163156"] = true,
+    ["120748030255574"] = true,
+    ["82036084568393"] = true,
+    ["123548100869928"] = true,
+    ["127040663332045"] = true,
+}
+
+local function nearestLivingKiller()
+    local localRoot = getRoot(Character)
+    if not localRoot or not Killers then return nil end
+    local nearest, nearestDistance = nil, math.huge
+    for _, candidate in ipairs(Killers:GetChildren()) do
+        if candidate:IsA("Model") and candidate ~= Character then
+            local root = getRoot(candidate)
+            local humanoid = candidate:FindFirstChildOfClass("Humanoid")
+            if root and humanoid and humanoid.Health > 0 then
+                local distance = (root.Position - localRoot.Position).Magnitude
                 if distance < nearestDistance then
-                    nearest, nearestDistance = killer, distance
+                    nearest, nearestDistance = candidate, distance
                 end
             end
         end
@@ -750,882 +410,813 @@ local function getNearestLivingKiller()
     return nearest
 end
 
-local function triggerBlock(killer)
-    if unloading or not autoBlockEnabled or isPlayerKiller() then return false end
-    if os.clock() - lastBlockAt < autoBlockCooldown then return false end
-    local myRoot = getRoot(Character)
-    local killerRoot = getKillerRoot(killer)
-    if not myRoot or not killerRoot then return false end
-    if not withinBlockRange(myRoot, killer, killerRoot) then return false end
-    if not passesFacing(myRoot, killerRoot) then return false end
-    if not hasLineOfSight(myRoot, killerRoot, Character, killer) then return false end
-
-    local ability = autoBlockMode == "Clone" and "Clone" or "Block"
-    local sent = fireAbility(ability)
-    if sent then lastBlockAt = os.clock() end
-    return sent
+local function restoreHDT()
+    local state = activeHDT
+    if not state then return end
+    activeHDT = nil
+    pcall(function()
+        if state.Character and state.Character.Parent then
+            if state.OldPrimary and state.OldPrimary.Parent == state.Character then
+                state.Character.PrimaryPart = state.OldPrimary
+            elseif state.Root and state.Root.Parent == state.Character then
+                state.Character.PrimaryPart = state.Root
+            end
+        end
+    end)
+    pcall(function()
+        if state.Root and state.Root.Parent then
+            state.Root.AssemblyLinearVelocity = state.Velocity
+            state.Root.AssemblyAngularVelocity = state.AngularVelocity
+        end
+    end)
+    destroy(state.Proxy)
 end
 
-local function queueAttackCue(killer, duration)
-    if not autoBlockEnabled or not killer or killer == Character then return end
-    -- Try immediately in the animation/sound callback instead of waiting for Heartbeat.
-    if triggerBlock(killer) then
-        pendingAttacks[killer] = nil
-        return
-    end
-    pendingAttacks[killer] = {
-        Expires = os.clock() + clampNumber(duration, 0.05, 1.5, soundWindow),
+local function startGuestHDT()
+    if unloading or not hdtEnabled or not autoBlockEnabled or activeHDT then return end
+    if not isPlayerSurvivor() or not Character then return end
+    local root = getRoot(Character)
+    local target = nearestLivingKiller()
+    local targetRoot = getRoot(target)
+    if not root or not targetRoot then return end
+
+    local proxy = Instance.new("Part")
+    proxy.Name = "SimpleHub_HDTProxy"
+    proxy.Size = Vector3.new(2, 2, 2)
+    proxy.Transparency = 1
+    proxy.Anchored = true
+    proxy.CanCollide = false
+    proxy.CanTouch = false
+    proxy.CanQuery = false
+    proxy.CastShadow = false
+    proxy.CFrame = root.CFrame
+    proxy.Parent = Character
+
+    local state = {
+        Character = Character,
+        Root = root,
+        OldPrimary = Character.PrimaryPart,
+        Proxy = proxy,
+        Velocity = root.AssemblyLinearVelocity,
+        AngularVelocity = root.AssemblyAngularVelocity,
     }
-end
-
---// HDT: attack-cue triggered temporary PrimaryPart proxy with guaranteed restoration
-local function runHDT(killer)
-    if unloading or not hdtEnabled or activeHDT then return end
-    if isPlayerKiller() or isSpectating() then return end
-    if os.clock() - lastHDTAt < hdtCooldown then return end
-
-    local character = Character
-    local root = getRoot(character)
-    local targetKiller = killer and killer.Parent and killer or getNearestLivingKiller()
-    local killerRoot = getKillerRoot(targetKiller)
-    if not character or not root or not killerRoot then return end
-
-    -- A character's PrimaryPart is not guaranteed to be assigned; use HRP as fallback.
-    local oldPrimary = character.PrimaryPart or root
-    if not oldPrimary or not oldPrimary.Parent then return end
-    lastHDTAt = os.clock()
-
-    local temporary = Instance.new("Part")
-    temporary.Name = "SimpleHub_HDTPrimary"
-    temporary.Size = Vector3.new(2, 2, 2)
-    temporary.Transparency = 1
-    temporary.Anchored = true
-    temporary.CanCollide = false
-    temporary.CanTouch = false
-    temporary.CanQuery = false
-    temporary.CastShadow = false
-    temporary.CFrame = root.CFrame
-    temporary.Parent = character
-
-    activeHDT = { Character = character, Part = temporary, Root = root, Primary = oldPrimary }
+    activeHDT = state
 
     task.spawn(function()
         local started = os.clock()
         local ok, err = pcall(function()
-            if character.Parent and temporary.Parent then
-                character.PrimaryPart = temporary
+            if state.Character.Parent and proxy.Parent then
+                state.Character.PrimaryPart = proxy
             end
-            local duration = clampNumber(hdtDuration, 0.08, 0.7, 0.25)
-            while not unloading
-                and hdtEnabled
-                and LocalPlayer.Character == character
-                and character.Parent
-                and temporary.Parent
-                and targetKiller
-                and targetKiller.Parent
-                and os.clock() - started < duration do
-                local targetRoot = getKillerRoot(targetKiller)
-                if not targetRoot then break end
-                local targetPosition = (targetRoot.CFrame * CFrame.new(0, 0, -hdtFrontOffset)).Position
-                temporary.CFrame = CFrame.new(targetPosition) * root.CFrame.Rotation
-                if isPlayerKiller() or isSpectating() then break end
-                simulationSignal:Wait()
+            while not unloading and hdtEnabled and autoBlockEnabled
+                and LocalPlayer.Character == state.Character
+                and state.Character.Parent and proxy.Parent
+                and target and target.Parent
+                and os.clock() - started < clamp(hdtDuration, 0.08, 0.8, 0.30) do
+                local currentTargetRoot = getRoot(target)
+                if not currentTargetRoot then break end
+                local targetPosition = (currentTargetRoot.CFrame * CFrame.new(0, 0, -hdtFrontOffset)).Position
+                proxy.CFrame = CFrame.new(targetPosition) * root.CFrame.Rotation
+                -- Guesting-style server-position drag; save/restore the original velocity around it.
+                root.AssemblyLinearVelocity = Vector3.zero
+                RunService.PreRender:Wait()
             end
         end)
-
-        -- Restore even when the player respawns, toggles HDT off, or the loop errors.
-        pcall(function()
-            if character and character.Parent and oldPrimary and oldPrimary.Parent == character then
-                character.PrimaryPart = oldPrimary
-            end
-        end)
-        destroy(temporary)
-        activeHDT = nil
+        restoreHDT()
         if not ok and not unloading then
             warn("[Simple Hub] HDT restored after an error: " .. tostring(err))
         end
     end)
 end
 
-local function clearKillerState(killer)
-    local state = killerStates[killer]
-    if not state then return end
-    for _, connection in ipairs(state.Connections) do disconnect(connection) end
-    for _, adornment in pairs(state.Adornments or {}) do destroy(adornment) end
-    clearM1Box(killer)
-    killerStates[killer] = nil
-    pendingAttacks[killer] = nil
+local function hookHDTCharacter(character)
+    disconnect(hdtAnimatorConnection)
+    hdtAnimatorConnection = nil
+    if not hdtEnabled or not character then return end
+    task.spawn(function()
+        local humanoid = safeWait(character, "Humanoid", 5)
+        local animator = humanoid and safeWait(humanoid, "Animator", 5)
+        if not animator or not hdtEnabled or character ~= Character then return end
+        hdtAnimatorConnection = animator.AnimationPlayed:Connect(function(track)
+            if not hdtEnabled or not autoBlockEnabled or not track or not track.Animation then return end
+            local id = extractDigits(track.Animation.AnimationId)
+            if id and blockAnimationIds[id] then
+                startGuestHDT()
+            end
+        end)
+    end)
 end
 
-local function hookKiller(killer)
-    if not killer or not killer:IsA("Model") or killer == Character or killerStates[killer] then return end
-    local state = { Connections = {}, SoundHooks = {} }
-    killerStates[killer] = state
-
-    local function keep(connection)
-        if connection then state.Connections[#state.Connections + 1] = connection end
-    end
-
-    local function handleDetectedAttackCue()
-        if not shouldWatchKillerAttacks() or isPlayerKiller() then return end
-        if m1BoxEnabled then createM1Box(killer) end
-        if hdtEnabled then runHDT(killer) end
-        if autoBlockEnabled then queueAttackCue(killer, soundWindow) end
-    end
-
-    local function maybeQueueByName(rawName)
-        if not shouldWatchKillerAttacks() or isPlayerKiller() then return end
-        if isM1AttackName(rawName) or nameMatchesBlock(rawName) then
-            handleDetectedAttackCue()
+local function setHDT(value)
+    hdtEnabled = value
+    if value then
+        if not hdtCharacterConnection then
+            hdtCharacterConnection = LocalPlayer.CharacterAdded:Connect(function(character)
+                Character = character
+                task.defer(hookHDTCharacter, character)
+            end)
         end
-    end
-    local function hookSound(sound)
-        if not sound or not sound:IsA("Sound") or state.SoundHooks[sound] then return end
-        state.SoundHooks[sound] = true
-        keep(sound.Played:Connect(function()
-            if not shouldWatchKillerAttacks() or isPlayerKiller() then return end
-            local id = tostring(sound.SoundId):match("%d+")
-            local knownM1 = (id and blockM1SoundIds[id]) or isM1AttackName(sound.Name)
-            local knownAbility = isBlockStartSound(sound.SoundId)
-                or (id and blockSoundIds[id])
-                or nameMatchesBlock(sound.Name)
-            if knownM1 or knownAbility then
-                handleDetectedAttackCue()
-            end
-        end))
-    end
-    for _, descendant in ipairs(killer:GetDescendants()) do hookSound(descendant) end
-    keep(killer.DescendantAdded:Connect(function(descendant)
-        if descendant:IsA("Sound") then hookSound(descendant) end
-    end))
-
-    local function hookAnimator(animator)
-        if not animator or not animator:IsA("Animator") then return end
-        keep(animator.AnimationPlayed:Connect(function(animationTrack)
-            if not shouldWatchKillerAttacks() or isPlayerKiller() or not animationTrack then return end
-            local animation = animationTrack.Animation
-            local id = animation and tostring(animation.AnimationId):match("%d+")
-            local animationName = animation and animation.Name or ""
-            local trackName = animationTrack.Name or ""
-            local knownM1 = (id and blockM1AnimationIds[id]) or isM1AttackName(animationName) or isM1AttackName(trackName)
-            local knownAbility = (id and blockAnimationIds[id]) or nameMatchesBlock(animationName) or nameMatchesBlock(trackName)
-            if knownM1 or knownAbility then
-                handleDetectedAttackCue()
-            end
-        end))
-    end
-
-    local humanoid = killer:FindFirstChildOfClass("Humanoid")
-    if humanoid then
-        hookAnimator(humanoid:FindFirstChildOfClass("Animator"))
-        keep(humanoid.ChildAdded:Connect(function(child)
-            if child:IsA("Animator") then hookAnimator(child) end
-        end))
+        hookHDTCharacter(Character)
     else
-        keep(killer.ChildAdded:Connect(function(child)
-            if child:IsA("Humanoid") then
-                local animator = safeWait(child, "Animator", 3)
-                if animator then hookAnimator(animator) end
-            end
-        end))
-    end
-
-    local function onAbilityStampChanged()
-        if not shouldWatchKillerAttacks() or isPlayerKiller() then return end
-        for _, attribute in ipairs({ "AbilityName", "LastAbility", "CurrentAbility", "LastAbilityName", "AbilityUsed", "Ability", "CurrentAttack", "AttackType" }) do
-            local value = killer:GetAttribute(attribute)
-            if type(value) == "string" and value ~= "" then
-                maybeQueueByName(value)
-            end
-        end
-    end
-    keep(killer:GetAttributeChangedSignal("AbilityLastUsed"):Connect(onAbilityStampChanged))
-    for _, attribute in ipairs({ "AbilityName", "LastAbility", "CurrentAbility", "LastAbilityName", "AbilityUsed", "Ability", "CurrentAttack", "AttackType" }) do
-        keep(killer:GetAttributeChangedSignal(attribute):Connect(function()
-            local value = killer:GetAttribute(attribute)
-            if type(value) == "string" and value ~= "" then maybeQueueByName(value) end
-        end))
-    end
-    keep(killer.AncestryChanged:Connect(function(_, parent)
-        if parent == nil then clearKillerState(killer) end
-    end))
-end
-
-local function setAutoBlock(enabled)
-    autoBlockEnabled = enabled
-    if enabled then
-        if not Killers then
-            autoBlockEnabled = false
-            notify("Auto Block", "The killer folder was not found.", 4)
-            return
-        end
-        if next(blockAnimationIds) == nil and next(blockSoundIds) == nil
-            and next(blockM1AnimationIds) == nil and next(blockM1SoundIds) == nil then
-            task.spawn(reloadBlockAssets)
-        end
-        for _, killer in ipairs(Killers:GetChildren()) do hookKiller(killer) end
-        notify("Auto Parry", "Attack monitoring enabled. Blocks fire on the attack event.", 3)
-    else
-        table.clear(pendingAttacks)
-        if not hdtEnabled and not m1BoxEnabled then
-            for killer in pairs(killerStates) do clearKillerState(killer) end
-        end
-        notify("Auto Parry", "Disabled.", 2)
+        disconnect(hdtAnimatorConnection)
+        hdtAnimatorConnection = nil
+        disconnect(hdtCharacterConnection)
+        hdtCharacterConnection = nil
+        restoreHDT()
     end
 end
 
-local function setM1BoxEnabled(enabled)
-    m1BoxEnabled = enabled
-    if enabled and Killers then
-        for _, killer in ipairs(Killers:GetChildren()) do hookKiller(killer) end
-    elseif not enabled then
-        clearAllM1Boxes()
-        if not autoBlockEnabled and not hdtEnabled then
-            for killer in pairs(killerStates) do clearKillerState(killer) end
-        end
-    end
+--// Stamina Editor
+local staminaModule = nil
+local staminaOriginal = nil
+local staminaOriginalKeys = nil
+local staminaInfinite = false
+local staminaEditorEnabled = false
+local staminaLoopRunning = false
+local staminaSettings = {
+    MinStamina = 0,
+    MaxStamina = 100,
+    StaminaLoss = 10,
+    StaminaGain = 20,
+    SprintSpeed = 26,
+}
+
+local function getSprintingModule()
+    local characterSystems = Systems and safeFind(Systems, "Character")
+    local gameSystems = characterSystems and safeFind(characterSystems, "Game")
+    local scriptModule = gameSystems and safeFind(gameSystems, "Sprinting")
+    if not scriptModule or not scriptModule:IsA("ModuleScript") then return nil end
+    local ok, result = pcall(require, scriptModule)
+    return ok and type(result) == "table" and result or nil
 end
 
-local function setHDTEnabled(enabled)
-    hdtEnabled = enabled
-    if enabled then
-        if not Killers then
-            hdtEnabled = false
-            notify("HDT", "The killer folder was not found.", 4)
-            return
-        end
-        for _, killer in ipairs(Killers:GetChildren()) do hookKiller(killer) end
-    elseif activeHDT then
-        -- The active task notices the flag and restores the original PrimaryPart.
+local function captureStaminaOriginals()
+    if staminaOriginal then return true end
+    staminaModule = getSprintingModule()
+    if not staminaModule then return false end
+    staminaOriginal = {}
+    staminaOriginalKeys = {}
+    for _, key in ipairs({ "MinStamina", "MaxStamina", "StaminaLoss", "StaminaGain", "SprintSpeed", "StaminaLossDisabled" }) do
+        staminaOriginal[key] = staminaModule[key]
+        staminaOriginalKeys[#staminaOriginalKeys + 1] = key
     end
-    if not hdtEnabled and not autoBlockEnabled and not m1BoxEnabled then
-        for killer in pairs(killerStates) do clearKillerState(killer) end
-    end
-end
-
---// Ghost Mode: client-side local visibility only, with restoration
-local ghostEnabled = false
-local ghostOriginal = {}
-local ghostDescendantConnection = nil
-
-local function applyGhost(instance)
-    if not instance then return end
-    if instance:IsA("BasePart") then
-        if ghostOriginal[instance] == nil then
-            ghostOriginal[instance] = { Property = "LocalTransparencyModifier", Value = instance.LocalTransparencyModifier }
-        end
-        instance.LocalTransparencyModifier = 1
-    elseif instance:IsA("Decal") or instance:IsA("Texture") then
-        if ghostOriginal[instance] == nil then
-            ghostOriginal[instance] = { Property = "Transparency", Value = instance.Transparency }
-        end
-        instance.Transparency = 1
-    end
-end
-
-local function restoreGhost()
-    disconnect(ghostDescendantConnection)
-    ghostDescendantConnection = nil
-    for instance, saved in pairs(ghostOriginal) do
-        if instance and instance.Parent then
-            pcall(function() instance[saved.Property] = saved.Value end)
-        end
-    end
-    table.clear(ghostOriginal)
-end
-
-local function applyGhostToCharacter(character)
-    if not ghostEnabled or not character then return end
-    restoreGhost()
-    for _, descendant in ipairs(character:GetDescendants()) do applyGhost(descendant) end
-    ghostDescendantConnection = character.DescendantAdded:Connect(applyGhost)
-end
-
-local function setGhostMode(enabled)
-    ghostEnabled = enabled
-    if enabled then
-        applyGhostToCharacter(Character)
-        notify("Ghost Mode", "Local-only visual hiding is enabled. Other players may still see you.", 5)
-    else
-        restoreGhost()
-    end
-end
-
---// Prediction tab is intentionally limited to movement prediction diagnostics.
--- Player-targeting aim automation is not part of this build.
-
---// Auto minigames / QTE: only the known generator PuzzleUI flow
-local autoMinigames = false
-local autoQTE = false
-local lastQTEAt = 0
-local qteCooldown = 1.5
-local lastQTEScanAt = 0
-
-local function isPuzzleVisible()
-    local gui = PlayerGui and safeFind(PlayerGui, "PuzzleUI")
-    if not gui then return false end
-    if gui:IsA("ScreenGui") then return gui.Enabled end
-    if gui:IsA("GuiObject") then return gui.Visible end
     return true
 end
 
-local function findNearbyPuzzleGenerator()
-    if not Ingame or not Character then return nil end
-    local currentMap = safeFind(Ingame, "Map")
-    local myRoot = getRoot(Character)
-    if not currentMap or not myRoot then return nil end
-    local nearest, nearestDistance = nil, math.huge
-    for _, generator in ipairs(currentMap:GetChildren()) do
-        if generator.Name == "Generator" and generator:IsA("Model") then
-            local progress = safeFind(generator, "Progress")
-            local remotes = safeFind(generator, "Remotes")
-            local re = remotes and safeFind(remotes, "RE")
-            local position = generator.PrimaryPart and generator.PrimaryPart.Position or generator:GetPivot().Position
-            local distance = (position - myRoot.Position).Magnitude
-            if progress and tonumber(progress.Value) and progress.Value < 100
-                and re and (re:IsA("RemoteEvent") or re:IsA("RemoteFunction"))
-                and distance <= 8 and distance < nearestDistance then
-                nearest, nearestDistance = re, distance
-            end
-        end
+local function restoreStaminaOriginals()
+    if not staminaModule or not staminaOriginal or not staminaOriginalKeys then return end
+    for _, key in ipairs(staminaOriginalKeys) do
+        local value = staminaOriginal[key]
+        pcall(function() staminaModule[key] = value end)
     end
-    return nearest
+    staminaOriginal = nil
+    staminaOriginalKeys = nil
 end
 
-local function solveKnownQTE()
-    if unloading or not autoMinigames or not autoQTE or not isInRoundAsSurvivor() then return end
-    local now = os.clock()
-    if now - lastQTEScanAt < 0.25 then return end
-    lastQTEScanAt = now
-    if not isPuzzleVisible() or now - lastQTEAt < qteCooldown then return end
-    local remote = findNearbyPuzzleGenerator()
-    if not remote then return end
-    lastQTEAt = os.clock()
-    pcall(function()
-        if remote:IsA("RemoteEvent") then
-            remote:FireServer()
-        elseif remote:IsA("RemoteFunction") then
-            remote:InvokeServer()
-        end
-    end)
-end
-
---// Server hop / rejoin
-local hopping = false
-local function fetchServerList(url)
-    local body
-    local ok = pcall(function() body = game:HttpGet(url) end)
-    if not ok or type(body) ~= "string" then
-        error("Could not download the public server list")
-    end
-    local decoded = HttpService:JSONDecode(body)
-    if type(decoded) ~= "table" or type(decoded.data) ~= "table" then
-        error("The server-list response was invalid")
-    end
-    return decoded
-end
-
-local function serverHop()
-    if hopping or unloading then return end
-    hopping = true
-    notify("Server Hop", "Searching for an available server...", 3)
+local function ensureStaminaLoop()
+    if staminaLoopRunning then return end
+    staminaLoopRunning = true
     task.spawn(function()
-        local ok, result = pcall(function()
-            local candidates = {}
-            local cursor = nil
-            local pages = 0
-            repeat
-                local url = "https://games.roblox.com/v1/games/" .. tostring(game.PlaceId)
-                    .. "/servers/Public?sortOrder=Asc&limit=100"
-                if cursor then url = url .. "&cursor=" .. HttpService:UrlEncode(cursor) end
-                local data = fetchServerList(url)
-                for _, server in ipairs(data.data) do
-                    if server.id and server.id ~= game.JobId
-                        and type(server.playing) == "number"
-                        and type(server.maxPlayers) == "number"
-                        and server.playing < server.maxPlayers then
-                        candidates[#candidates + 1] = server.id
+        while not unloading and (staminaInfinite or staminaEditorEnabled) do
+            if not staminaModule and not captureStaminaOriginals() then
+                notify("Stamina Editor", "The Sprinting module could not be loaded.", 4)
+                staminaInfinite = false
+                staminaEditorEnabled = false
+                break
+            end
+
+            pcall(function()
+                if staminaEditorEnabled then
+                    staminaModule.MinStamina = math.max(0, staminaSettings.MinStamina)
+                    staminaModule.MaxStamina = math.max(staminaSettings.MinStamina, staminaSettings.MaxStamina)
+                    staminaModule.StaminaLoss = math.max(0, staminaSettings.StaminaLoss)
+                    staminaModule.StaminaGain = math.max(0, staminaSettings.StaminaGain)
+                    staminaModule.SprintSpeed = math.max(0, staminaSettings.SprintSpeed)
+                    if tonumber(staminaModule.Stamina) and staminaModule.Stamina > staminaModule.MaxStamina then
+                        staminaModule.Stamina = staminaModule.MaxStamina
                     end
                 end
-                cursor = data.nextPageCursor
-                pages = pages + 1
-            until not cursor or pages >= 2 or #candidates >= 30
-
-            if #candidates == 0 then error("No other available public server was found") end
-            local chosen = candidates[math.random(1, #candidates)]
-            TeleportService:TeleportToPlaceInstance(game.PlaceId, chosen, LocalPlayer)
-            return chosen
-        end)
-        hopping = false
-        if ok then
-            notify("Server Hop", "Teleport requested.", 4)
-        else
-            notify("Server Hop", tostring(result), 5)
-        end
-    end)
-end
-
-local function rejoinServer()
-    if hopping or unloading then return end
-    hopping = true
-    local ok, err = pcall(function()
-        TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
-    end)
-    hopping = false
-    if not ok then notify("Rejoin", tostring(err), 5) end
-end
-
---// Ping display
-local pingGui = nil
-local pingLoop = false
-local function setPingDisplay(enabled)
-    if not enabled then
-        pingLoop = false
-        destroy(pingGui)
-        pingGui = nil
-        return
-    end
-    if pingGui then return end
-    PlayerGui = PlayerGui or safeWait(LocalPlayer, "PlayerGui", 5)
-    if not PlayerGui then return end
-
-    local screen = Instance.new("ScreenGui")
-    screen.Name = "SimpleHub_Ping"
-    screen.ResetOnSpawn = false
-    screen.IgnoreGuiInset = true
-    screen.Parent = PlayerGui
-
-    local frame = Instance.new("Frame")
-    frame.Name = "PingFrame"
-    frame.Size = UDim2.fromOffset(82, 28)
-    frame.Position = UDim2.new(0, 10, 0, 48)
-    frame.BackgroundColor3 = Color3.fromRGB(15, 15, 19)
-    frame.BackgroundTransparency = 0.18
-    frame.BorderSizePixel = 0
-    frame.Parent = screen
-    Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
-    local stroke = Instance.new("UIStroke")
-    stroke.Color = Color3.fromRGB(226, 35, 56)
-    stroke.Transparency = 0.2
-    stroke.Parent = frame
-
-    local label = Instance.new("TextLabel")
-    label.BackgroundTransparency = 1
-    label.Size = UDim2.fromScale(1, 1)
-    label.Font = Enum.Font.GothamBold
-    label.TextSize = 12
-    label.TextColor3 = Color3.fromRGB(245, 242, 244)
-    label.Text = "PING --"
-    label.Parent = frame
-
-    pingGui = screen
-    pingLoop = true
-    task.spawn(function()
-        while pingLoop and pingGui == screen and screen.Parent and not unloading do
-            local text = "PING --"
-            local color = Color3.fromRGB(230, 230, 230)
-            local ok, value = pcall(function()
-                local perf = Stats:FindFirstChild("PerformanceStats")
-                local ping = perf and perf:FindFirstChild("Ping")
-                return ping and ping:GetValue()
+                if staminaInfinite then
+                    staminaModule.StaminaLossDisabled = true
+                    staminaModule.Stamina = tonumber(staminaModule.MaxStamina) or 100
+                end
             end)
-            if ok and tonumber(value) then
-                local ms = math.floor(value + 0.5)
-                text = "PING " .. tostring(ms)
-                if ms >= 200 then color = Color3.fromRGB(255, 75, 75)
-                elseif ms >= 150 then color = Color3.fromRGB(255, 205, 70)
-                else color = Color3.fromRGB(100, 235, 130) end
-            end
-            if label and label.Parent then
-                label.Text = text
-                label.TextColor3 = color
-            end
-            task.wait(1)
+            task.wait(0.35)
         end
+        restoreStaminaOriginals()
+        staminaLoopRunning = false
     end)
 end
 
---// Lighting effects with restoration
-local fullBrightEnabled = false
-local lightingOriginal = nil
-local function setFullBright(enabled)
-    if enabled then
-        if not lightingOriginal then
-            lightingOriginal = {
-                Brightness = Lighting.Brightness,
-                ClockTime = Lighting.ClockTime,
-                FogEnd = Lighting.FogEnd,
-                Ambient = Lighting.Ambient,
-                OutdoorAmbient = Lighting.OutdoorAmbient,
-                GlobalShadows = Lighting.GlobalShadows,
-            }
+local function setInfiniteStamina(value)
+    staminaInfinite = value
+    if value then
+        if not captureStaminaOriginals() then
+            staminaInfinite = false
+            notify("Stamina", "The Sprinting module is unavailable.", 4)
+            return
         end
-        fullBrightEnabled = true
-        pcall(function()
-            Lighting.Brightness = 2
-            Lighting.ClockTime = 14
-            Lighting.FogEnd = 1000000
-            Lighting.Ambient = Color3.new(1, 1, 1)
-            Lighting.OutdoorAmbient = Color3.new(1, 1, 1)
-            Lighting.GlobalShadows = false
-        end)
-    else
-        fullBrightEnabled = false
-        if lightingOriginal then
-            for key, value in pairs(lightingOriginal) do
-                pcall(function() Lighting[key] = value end)
-            end
-            lightingOriginal = nil
-        end
+        ensureStaminaLoop()
+    elseif not staminaEditorEnabled then
+        restoreStaminaOriginals()
     end
 end
 
---// Rayfield Gen2 tabs and controls
+local function setStaminaEditor(value)
+    staminaEditorEnabled = value
+    if value then
+        if not captureStaminaOriginals() then
+            staminaEditorEnabled = false
+            notify("Stamina Editor", "The Sprinting module is unavailable.", 4)
+            return
+        end
+        ensureStaminaLoop()
+    elseif not staminaInfinite then
+        restoreStaminaOriginals()
+    end
+end
+
+--// UI tabs
 local Tabs = {}
-local function createTab(name)
-    local tab = Window:CreateTab({ name = name })
+local function createTab(name, icon)
+    local tab = Window:CreateTab({ name = name, icon = icon })
     Tabs[name] = tab
     return tab
 end
 
-createTab("ESP")
-createTab("Stamina")
-createTab("Auto Block")
-createTab("HDT")
-createTab("Box Settings")
-createTab("Prediction")
-createTab("Aimbot")
-createTab("Other")
-createTab("Save / Load")
+createTab("Auto Block", "shield")
+createTab("Aimbot", "crosshair")
+createTab("Silent Aim", "target")
+createTab("Stamina Editor", "zap")
+createTab("Killers", "swords")
+createTab("Save / Load", "save")
 
-local function addColorControl(tab, label, flag, category)
-    tab:CreateColorPicker({
-        name = label,
-        flag = flag,
-        color = ESPColors[category],
-        callback = function(color)
-            ESPColors[category] = color
-            if ESP[category] then ESP[category]:SetColor(color) end
-        end,
-    })
-end
+-- Auto Block layout: toggles on the left; all matching settings on the right.
+local blockGrid = Tabs["Auto Block"]:CreateGroup({ direction = "row" })
+local blockMainColumn = blockGrid:CreateGroup({ direction = "column" })
+local blockSettingsColumn = blockGrid:CreateGroup({ direction = "column" })
 
--- ESP: includes the main SyncSaken categories and its minion / quest markers.
-Tabs.ESP:CreateSection({ name = "Players" })
-Tabs.ESP:CreateToggle({
-    name = "Killer ESP", flag = "SimpleKillerESP", value = false,
-    callback = function(value) setESP("Killers", value, Killers, function(instance)
-        return instance:IsA("Model") and instance.Parent == Killers and instance ~= Character
-            and Players:GetPlayerFromCharacter(instance) ~= nil
-    end) end,
-})
-addColorControl(Tabs.ESP, "Killer Color", "SimpleKillerColor", "Killers")
-Tabs.ESP:CreateToggle({
-    name = "Survivor ESP", flag = "SimpleSurvivorESP", value = false,
-    callback = function(value) setESP("Survivors", value, Survivors, function(instance)
-        return instance:IsA("Model") and instance.Parent == Survivors and instance ~= Character
-            and Players:GetPlayerFromCharacter(instance) ~= nil
-    end) end,
-})
-addColorControl(Tabs.ESP, "Survivor Color", "SimpleSurvivorColor", "Survivors")
-
-Tabs.ESP:CreateDivider({ text = "World" })
-Tabs.ESP:CreateToggle({
-    name = "Generator ESP", flag = "SimpleGeneratorESP", value = false,
-    callback = function(value) setESP("Generators", value, Ingame, function(instance)
-        return instance:IsA("Model") and instance.Name == "Generator"
-    end) end,
-})
-addColorControl(Tabs.ESP, "Generator Color", "SimpleGeneratorColor", "Generators")
-Tabs.ESP:CreateToggle({
-    name = "Item ESP", flag = "SimpleItemESP", value = false,
-    callback = function(value) setESP("Items", value, workspace, function(instance)
-        return instance:IsA("Tool") and (instance.Name == "BloxyCola" or instance.Name == "Medkit")
-            and not (PlayersFolder and instance:IsDescendantOf(PlayersFolder))
-    end) end,
-})
-addColorControl(Tabs.ESP, "Item Color", "SimpleItemColor", "Items")
-Tabs.ESP:CreateToggle({
-    name = "Trap ESP", flag = "SimpleTrapESP", value = false,
-    callback = function(value) setESP("Traps", value, workspace, function(instance)
-        return instance:IsA("Model")
-            and (instance.Name == "SubspaceTripmine" or string.find(instance.Name, "TaphTripwire", 1, true) ~= nil)
-            and not (Survivors and instance:IsDescendantOf(Survivors))
-    end) end,
-})
-addColorControl(Tabs.ESP, "Trap Color", "SimpleTrapColor", "Traps")
-Tabs.ESP:CreateToggle({
-    name = "Spray ESP", flag = "SimpleSprayESP", value = false,
-    callback = function(value) setESP("Sprays", value, Ingame, function(instance)
-        return instance:IsA("Model") and string.find(instance.Name, "Spray", 1, true) ~= nil
-    end) end,
-})
-addColorControl(Tabs.ESP, "Spray Color", "SimpleSprayColor", "Sprays")
-Tabs.ESP:CreateToggle({
-    name = "Minion ESP", flag = "SimpleMinionESP", value = false,
-    callback = function(value) setESP("Minions", value, workspace, function(instance)
-        return instance:IsA("Model") and (instance.Name == "PizzaDeliveryRig" or instance.Name == "1x1x1x1Zombie")
-    end) end,
-})
-addColorControl(Tabs.ESP, "Minion Color", "SimpleMinionColor", "Minions")
-Tabs.ESP:CreateToggle({
-    name = "Jane Doe Quest ESP", flag = "SimpleQuestESP", value = false,
-    callback = function(value) setESP("Contracts", value, workspace, function(instance)
-        return instance:IsA("MeshPart") and instance.Name == "Model"
-            and (instance.MeshId == "rbxassetid://116433898437270" or instance.MeshId == "rbxassetid://81503280733693")
-    end) end,
-})
-addColorControl(Tabs.ESP, "Quest Color", "SimpleQuestColor", "Contracts")
-Tabs.ESP:CreateText({
-    name = "ESP details",
-    text = "Highlights and labels are client-side. Some world objects may use different names in future game updates.",
-})
-
--- Stamina
-Tabs.Stamina:CreateSection({ name = "Stamina" })
-Tabs.Stamina:CreateToggle({
-    name = "Infinite Stamina", flag = "SimpleInfiniteStamina", value = false,
-    callback = setInfiniteStamina,
-})
-Tabs.Stamina:CreateText({
-    name = "Restore behavior",
-    text = "The stamina module's previous setting is restored when this toggle is turned off or the hub is unloaded.",
-})
-
--- Auto Block: both sources are additive and run while this toggle is enabled.
-Tabs["Auto Block"]:CreateSection({ name = "Auto Parry" })
-Tabs["Auto Block"]:CreateToggle({
+blockMainColumn:CreateSection({ name = "Auto Block" })
+blockMainColumn:CreateToggle({
     name = "Auto Block", flag = "SimpleAutoBlock", value = false,
     callback = setAutoBlock,
 })
-Tabs["Auto Block"]:CreateDropdown({
-    name = "Block Ability", flag = "SimpleBlockMode", options = { "Block", "Clone" }, value = "Block",
+blockMainColumn:CreateToggle({
+    name = "Box Check (only detector)", flag = "SimpleBoxCheck", value = true,
+    callback = setBoxCheck,
+})
+
+blockMainColumn:CreateSection({ name = "HDT" })
+blockMainColumn:CreateToggle({
+    name = "Enable HDT", flag = "SimpleHDT", value = false,
+    callback = setHDT,
+})
+
+blockMainColumn:CreateSection({ name = "Auto Punch" })
+blockMainColumn:CreateToggle({
+    name = "Auto Punch after successful parry", flag = "SimpleAutoPunch", value = false,
+    callback = setAutoPunch,
+})
+
+blockSettingsColumn:CreateSection({ name = "Auto Block Settings" })
+blockSettingsColumn:CreateDropdown({
+    name = "Block Ability", flag = "SimpleBlockAbility", options = { "Block", "Clone" }, value = "Block",
     callback = function(value)
         if type(value) == "table" then value = value[1] end
-        if value == "Block" or value == "Clone" then autoBlockMode = value end
+        if value == "Block" or value == "Clone" then blockMode = value end
     end,
 })
-Tabs["Auto Block"]:CreateSlider({
-    name = "Detection Range", flag = "SimpleBlockDistance", range = { 5, 35 }, increment = 1, value = 15, suffix = " studs",
-    callback = function(value) autoBlockDistance = value end,
-})
-Tabs["Auto Block"]:CreateSlider({
-    name = "Fallback Cue Window", flag = "SimpleBlockWindow", range = { 0.05, 0.8 }, increment = 0.05, value = 0.15, suffix = " s",
-    callback = function(value) soundWindow = value end,
-})
-Tabs["Auto Block"]:CreateSlider({
-    name = "Duplicate Guard", flag = "SimpleBlockCooldown", range = { 0, 1 }, increment = 0.01, value = 0.03, suffix = " s",
-    callback = function(value) autoBlockCooldown = value end,
-})
-Tabs["Auto Block"]:CreateToggle({
-    name = "Require Killer Facing", flag = "SimpleBlockFacing", value = false,
-    callback = function(value) requireFacing = value end,
-})
-Tabs["Auto Block"]:CreateSlider({
-    name = "Facing Dot", flag = "SimpleFacingDot", range = { -1, 1 }, increment = 0.05, value = -0.1,
-    callback = function(value) facingDot = value end,
-})
-Tabs["Auto Block"]:CreateToggle({
-    name = "Wall Check", flag = "SimpleBlockWallCheck", value = false,
-    callback = function(value) wallCheck = value end,
-})
-Tabs["Auto Block"]:CreateButton({
-    name = "Reload Name / Config Detection", callback = function() task.spawn(reloadBlockAssets) end,
-})
-Tabs["Auto Block"]:CreateText({
-    name = "Combined detector",
-    text = "Auto Block listens to the 12 supplied sound IDs AND the config-scanned animation / sound IDs and ability names. Either source can trigger the same block path.",
+blockSettingsColumn:CreateSlider({
+    name = "Block Cooldown", flag = "SimpleBlockCooldown", range = { 0.05, 1 }, increment = 0.05, value = 0.12, suffix = " s",
+    callback = function(value) blockCooldown = value end,
 })
 
--- HDT is kept separate from the Auto Block tab. It no longer writes to the real root velocity.
-Tabs.HDT:CreateSection({ name = "HDT Settings" })
-Tabs.HDT:CreateToggle({
-    name = "Enable HDT", flag = "SimpleHDT", value = false,
-    callback = setHDTEnabled,
+blockSettingsColumn:CreateSection({ name = "Box Settings" })
+blockSettingsColumn:CreateSlider({
+    name = "Front Size", flag = "SimpleBoxFront", range = { 1, 35 }, increment = 1, value = 12, suffix = " studs",
+    callback = function(value) boxFront = value end,
 })
-Tabs.HDT:CreateSlider({
-    name = "HDT Duration", flag = "SimpleHDTDuration", range = { 0.08, 0.7 }, increment = 0.01, value = 0.25, suffix = " s",
+blockSettingsColumn:CreateSlider({
+    name = "Left / Right Size", flag = "SimpleBoxSide", range = { 1, 25 }, increment = 1, value = 12, suffix = " studs",
+    callback = function(value) boxSide = value end,
+})
+blockSettingsColumn:CreateSlider({
+    name = "Height", flag = "SimpleBoxHeight", range = { 1, 20 }, increment = 1, value = 8, suffix = " studs",
+    callback = function(value) boxHeight = value end,
+})
+blockSettingsColumn:CreateSlider({
+    name = "Vertical Offset", flag = "SimpleBoxVertical", range = { -5, 8 }, increment = 0.5, value = 0, suffix = " studs",
+    callback = function(value) boxVerticalOffset = value end,
+})
+blockSettingsColumn:CreateSlider({
+    name = "Box Transparency", flag = "SimpleBoxTransparency", range = { 0.1, 0.9 }, increment = 0.05, value = 0.58,
+    callback = function(value) boxTransparency = value end,
+})
+blockSettingsColumn:CreateText({
+    name = "Detection rule",
+    text = "The visible box and detection math use the same position and size. Entering the box requests the selected Block or Clone ability once until you leave it.",
+})
+
+blockSettingsColumn:CreateSection({ name = "HDT Settings" })
+blockSettingsColumn:CreateSlider({
+    name = "HDT Duration", flag = "SimpleHDTDuration", range = { 0.08, 0.8 }, increment = 0.01, value = 0.30, suffix = " s",
     callback = function(value) hdtDuration = value end,
 })
-Tabs.HDT:CreateSlider({
-    name = "HDT Repeat Guard", flag = "SimpleHDTGuard", range = { 0, 0.8 }, increment = 0.01, value = 0.1, suffix = " s",
-    callback = function(value) hdtCooldown = value end,
-})
-Tabs.HDT:CreateSlider({
-    name = "HDT Front Offset", flag = "SimpleHDTOffset", range = { 1, 8 }, increment = 0.5, value = 3, suffix = " studs",
+blockSettingsColumn:CreateSlider({
+    name = "Drag Offset", flag = "SimpleHDTOffset", range = { 1, 8 }, increment = 0.25, value = 3, suffix = " studs",
     callback = function(value) hdtFrontOffset = value end,
 })
-Tabs.HDT:CreateText({
-    name = "Velocity safeguard",
-    text = "HDT does not zero or overwrite HumanoidRootPart velocity. It also stops and restores the original PrimaryPart if you become killer, spectate, respawn, or disable HDT.",
+blockSettingsColumn:CreateText({
+    name = "HDT trigger",
+    text = "HDT listens to the local block-animation IDs from Guesting Hub. This is separate from Auto Block's box-only detector.",
 })
 
--- Editable detection-only box. This is visual; it does not enlarge server hitboxes or attack reach.
-Tabs["Box Settings"]:CreateSection({ name = "Detected Attack Box" })
-Tabs["Box Settings"]:CreateToggle({
-    name = "Show Detection Box", flag = "SimpleShowBox", value = true,
-    callback = setM1BoxEnabled,
-})
-Tabs["Box Settings"]:CreateSlider({
-    name = "Box Lifetime", flag = "SimpleBoxLifetime", range = { 0.1, 0.7 }, increment = 0.05, value = 0.35, suffix = " s",
-    callback = function(value) m1BoxLifetime = value end,
-})
-Tabs["Box Settings"]:CreateSlider({
-    name = "Front Offset", flag = "SimpleBoxOffset", range = { 0.5, 8 }, increment = 0.5, value = 3, suffix = " studs",
-    callback = function(value) m1BoxFrontOffset = value end,
-})
-Tabs["Box Settings"]:CreateSlider({
-    name = "Box Width", flag = "SimpleBoxWidth", range = { 2, 18 }, increment = 1, value = 8, suffix = " studs",
-    callback = function(value) m1BoxWidth = value end,
-})
-Tabs["Box Settings"]:CreateSlider({
-    name = "Box Height", flag = "SimpleBoxHeight", range = { 2, 14 }, increment = 1, value = 6, suffix = " studs",
-    callback = function(value) m1BoxHeight = value end,
-})
-Tabs["Box Settings"]:CreateSlider({
-    name = "Box Depth", flag = "SimpleBoxDepth", range = { 2, 18 }, increment = 1, value = 8, suffix = " studs",
-    callback = function(value) m1BoxDepth = value end,
-})
-Tabs["Box Settings"]:CreateText({
-    name = "When it appears",
-    text = "The box only appears briefly after a recognized M1, supplied sound ID, scanned asset ID, or filtered ability name is detected. It is a local visual marker, not a hitbox expander.",
+blockSettingsColumn:CreateSection({ name = "Auto Punch Settings" })
+blockSettingsColumn:CreateSlider({
+    name = "Punch Delay", flag = "SimplePunchDelay", range = { 0, 1.5 }, increment = 0.05, value = 0.35, suffix = " s",
+    callback = function(value) punchDelay = value end,
 })
 
--- Shared frame-cached prediction used by Auto Block. No aiming automation is connected to it.
-Tabs.Prediction:CreateSection({ name = "Movement Prediction" })
-Tabs.Prediction:CreateToggle({
-    name = "Use Cached Movement Lead", flag = "SimplePredictionEnabled", value = true,
-    callback = function(value) predictionEnabled = value end,
-})
-Tabs.Prediction:CreateSlider({
-    name = "Look-ahead", flag = "SimplePredictionLead", range = { 0, 1.5 }, increment = 0.05, value = 0.3, suffix = " s",
-    callback = function(value) predictionLead = value end,
-})
-Tabs.Prediction:CreateText({
-    name = "Shared cache",
-    text = "Position and AssemblyLinearVelocity are snapshotted together once per simulation frame. Auto Block reads the same snapshot for movement lead, so another feature does not replace or reset the cached velocity.",
-})
+--// Guesting Hub-style M1 Aimbot and character-specific Silent Aim.
+-- Aimbot: M1 animation cue -> nearest survivor, with temporary local facing lock.
+local m1AimbotEnabled = false
+local m1AimbotDuration = 1.5
+local m1AimbotMaxDistance = 350
+local m1AimbotConnection = nil
+local m1AnimationConnection = nil
+local m1ActiveTrack = nil
+local m1SavedAutoRotate = nil
+local m1SavedShiftAttribute = nil
+local m1LockStarted = 0
+local m1Character = nil
+local m1Animator = nil
+local m1AnimationIds = {
+    ["118298475669935"] = true, ["74707328554358"] = true,
+    ["109667959938617"] = true, ["120112897026015"] = true,
+    ["125403313786645"] = true, ["105458270463374"] = true,
+    ["93069721274110"] = true, ["81299297965542"] = true,
+    ["88970503168421"] = true, ["138938529389204"] = true,
+    ["106860049270347"] = true, ["130958529065375"] = true,
+    ["94958041603347"] = true, ["124269076578545"] = true,
+    ["121293883585738"] = true, ["83829782357897"] = true,
+    ["126171487400618"] = true, ["90620531468240"] = true,
+    ["114506382930939"] = true, ["99829427721752"] = true,
+    ["70948173568515"] = true, ["124705663396411"] = true,
+    ["126830014841198"] = true, ["129260077168659"] = true,
+    ["80208162053146"] = true, ["135853087227453"] = true,
+    ["116618003477002"] = true, ["122709416391891"] = true,
+    ["87989533095285"] = true, ["88451353906104"] = true,
+    ["18885909645"] = true, ["106538427162796"] = true,
+}
 
--- No player-targeting attack automation or hitbox/reach expansion is added.
-Tabs.Aimbot:CreateSection({ name = "Not included" })
+local function nearestSurvivorTo(position, maxDistance)
+    if not Survivors then return nil end
+    local best, bestDistance = nil, maxDistance or math.huge
+    for _, model in ipairs(Survivors:GetChildren()) do
+        if model:IsA("Model") and model ~= Character then
+            local root = getRoot(model)
+            local humanoid = model:FindFirstChildOfClass("Humanoid")
+            if root and humanoid and humanoid.Health > 0 then
+                local distance = (root.Position - position).Magnitude
+                if distance < bestDistance then
+                    best, bestDistance = root, distance
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function stopM1Lock()
+    disconnect(m1AimbotConnection)
+    m1AimbotConnection = nil
+    local character = m1Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    if character and character.Parent then
+        pcall(function()
+            character:SetAttribute("DisableShiftLockMovement", m1SavedShiftAttribute)
+        end)
+    end
+    if humanoid and humanoid.Parent and m1SavedAutoRotate ~= nil then
+        pcall(function() humanoid.AutoRotate = m1SavedAutoRotate end)
+    end
+    m1ActiveTrack = nil
+    m1SavedAutoRotate = nil
+    m1SavedShiftAttribute = nil
+end
+
+local function startM1Lock(trackObject)
+    if not m1AimbotEnabled or not isPlayerKiller() then return end
+    local character = Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = getRoot(character)
+    if not (character and humanoid and root) then return end
+    stopM1Lock()
+    m1Character = character
+    m1ActiveTrack = trackObject
+    m1SavedAutoRotate = humanoid.AutoRotate
+    m1SavedShiftAttribute = character:GetAttribute("DisableShiftLockMovement")
+    pcall(function()
+        character:SetAttribute("DisableShiftLockMovement", true)
+        humanoid.AutoRotate = false
+    end)
+    m1LockStarted = os.clock()
+    m1AimbotConnection = RunService.RenderStepped:Connect(function()
+        if unloading or not m1AimbotEnabled or Character ~= character
+            or not trackObject or not trackObject.IsPlaying
+            or os.clock() - m1LockStarted >= m1AimbotDuration then
+            stopM1Lock()
+            return
+        end
+        local currentRoot = getRoot(character)
+        local targetRoot = currentRoot and nearestSurvivorTo(currentRoot.Position, m1AimbotMaxDistance)
+        if currentRoot and targetRoot then
+            local targetPosition = Vector3.new(targetRoot.Position.X, currentRoot.Position.Y, targetRoot.Position.Z)
+            local desired = CFrame.lookAt(currentRoot.Position, targetPosition)
+            currentRoot.CFrame = currentRoot.CFrame:Lerp(desired, 0.45)
+        end
+    end)
+    trackObject.Stopped:Connect(function()
+        if m1ActiveTrack == trackObject then stopM1Lock() end
+    end)
+end
+
+local function hookM1Character(character)
+    disconnect(m1AnimationConnection)
+    m1AnimationConnection = nil
+    m1Character = character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local animator = humanoid and (humanoid:FindFirstChildOfClass("Animator") or safeWait(humanoid, "Animator", 3))
+    if not animator then return end
+    m1Animator = animator
+    m1AnimationConnection = animator.AnimationPlayed:Connect(function(trackObject)
+        if not m1AimbotEnabled or not isPlayerKiller() then return end
+        local animation = trackObject and trackObject.Animation
+        local id = animation and extractDigits(animation.AnimationId)
+        if id and m1AnimationIds[id] then startM1Lock(trackObject) end
+    end)
+end
+
+local function setM1Aimbot(enabled)
+    m1AimbotEnabled = enabled
+    if not enabled then
+        stopM1Lock()
+        disconnect(m1AnimationConnection)
+        m1AnimationConnection = nil
+    elseif Character then
+        hookM1Character(Character)
+    end
+end
+
+-- Silent Aim: one guarded RemoteFunction hook handles both Guesting Hub handlers.
+local silentJaneEnabled = false
+local silentDusekkarEnabled = false
+local silentPrediction = 2.5
+local silentOriginal = nil
+local silentHookInstalled = false
+local silentHookError = nil
+local dusekkarAnimationIds = {
+    ["121353303159875"] = true, ["107120030929069"] = true,
+    ["118933622288262"] = true, ["77894750279891"] = true,
+}
+
+local function getNearestLivingKiller()
+    local root = getRoot(Character)
+    if not root or not Killers then return nil end
+    local best, bestDistance = nil, math.huge
+    for _, model in ipairs(Killers:GetChildren()) do
+        local targetRoot = getRoot(model)
+        local humanoid = model:FindFirstChildOfClass("Humanoid")
+        if targetRoot and humanoid and humanoid.Health > 0 then
+            local distance = (targetRoot.Position - root.Position).Magnitude
+            if distance < bestDistance then best, bestDistance = model, distance end
+        end
+    end
+    return best
+end
+
+local function isJaneDoeCharacter()
+    return Character ~= nil and string.find(Character.Name, "JaneDoe", 1, true) ~= nil
+end
+
+local function isDusekkarCharacter()
+    return Character ~= nil and string.find(Character.Name, "Dusekkar", 1, true) ~= nil
+end
+
+local function installSilentAimHook()
+    if silentHookInstalled then return true end
+    if type(hookfunction) ~= "function" or type(getcallbackvalue) ~= "function" then
+        silentHookError = "Executor needs hookfunction and getcallbackvalue."
+        return false
+    end
+    local network = NetworkModule
+    local remoteFunction = network and safeFind(network, "RemoteFunction")
+    if not remoteFunction then
+        silentHookError = "Forsaken Network.RemoteFunction was not found."
+        return false
+    end
+    local ok, result = pcall(function()
+        local callback = getcallbackvalue(remoteFunction, "OnClientInvoke")
+        assert(type(callback) == "function", "OnClientInvoke callback unavailable")
+        local original
+        original = hookfunction(callback, function(...)
+            local args = table.pack(...)
+            local method = args[1]
+            local active = silentJaneEnabled or silentDusekkarEnabled
+            if active and method == "GetCameraCF" and silentJaneEnabled and isJaneDoeCharacter() then
+                local target = getNearestLivingKiller()
+                local localRoot = getRoot(Character)
+                if target and localRoot then
+                    local targetRoot = getRoot(target)
+                    local targetHumanoid = target:FindFirstChildOfClass("Humanoid")
+                    if targetRoot then
+                        local position = targetRoot.Position
+                        if targetHumanoid and targetHumanoid.MoveDirection.Magnitude > 0.15 then
+                            position += targetHumanoid.MoveDirection * silentPrediction
+                        end
+                        local camera = workspace.CurrentCamera
+                        if camera then
+                            local aim = CFrame.lookAt(Vector3.zero, (position - localRoot.Position + Vector3.new(0, 1.5, 0)).Unit)
+                            if UserInputService.TouchEnabled or LocalPlayer:GetAttribute("Device") == "Mobile" then
+                                aim *= CFrame.Angles(-0.32175055439664219, 0, 0)
+                            end
+                            return CFrame.new(camera.CFrame.Position) * aim.Rotation
+                        end
+                    end
+                end
+            elseif active and method == "GetMousePosition" and silentDusekkarEnabled and isDusekkarCharacter() then
+                local humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+                local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
+                local activeDagger = false
+                if animator then
+                    for _, trackObject in ipairs(animator:GetPlayingAnimationTracks()) do
+                        local id = trackObject.Animation and extractDigits(trackObject.Animation.AnimationId)
+                        if id and dusekkarAnimationIds[id] then activeDagger = true break end
+                    end
+                end
+                if activeDagger then
+                    local target = getNearestLivingKiller()
+                    local targetRoot = target and getRoot(target)
+                    local targetHumanoid = target and target:FindFirstChildOfClass("Humanoid")
+                    if targetRoot then
+                        local position = targetRoot.Position
+                        if targetHumanoid and targetHumanoid.MoveDirection.Magnitude > 0.05 then
+                            position += targetHumanoid.MoveDirection * math.min(silentPrediction, 2.5)
+                        end
+                        return position
+                    end
+                end
+            end
+            return original(table.unpack(args, 1, args.n))
+        end)
+        return original
+    end)
+    if not ok or type(result) ~= "function" then
+        silentHookError = tostring(result or "Failed to hook OnClientInvoke")
+        return false
+    end
+    silentOriginal = result
+    silentHookInstalled = true
+    return true
+end
+
+local function setSilentJane(value)
+    silentJaneEnabled = value
+    if value and not installSilentAimHook() then
+        silentJaneEnabled = false
+        notify("Silent Aim", silentHookError or "Could not install the hook.", 5)
+    end
+end
+
+local function setSilentDusekkar(value)
+    silentDusekkarEnabled = value
+    if value and not installSilentAimHook() then
+        silentDusekkarEnabled = false
+        notify("Silent Aim", silentHookError or "Could not install the hook.", 5)
+    end
+end
+
+
+-- Aimbot controls (Guesting Hub M1 animation-triggered lock).
+Tabs.Aimbot:CreateSection({ name = "M1 Aimbot" })
+Tabs.Aimbot:CreateToggle({
+    name = "Enable M1 Aimbot", flag = "SimpleM1Aimbot", value = false,
+    callback = setM1Aimbot,
+})
+Tabs.Aimbot:CreateSlider({
+    name = "Lock Duration", flag = "SimpleM1Duration", range = { 0.1, 3 }, increment = 0.05, value = 1.5, suffix = " s",
+    callback = function(value) m1AimbotDuration = clamp(value, 0.1, 3, 1.5) end,
+})
+Tabs.Aimbot:CreateSlider({
+    name = "Target Range", flag = "SimpleM1Range", range = { 25, 350 }, increment = 5, value = 350, suffix = " studs",
+    callback = function(value) m1AimbotMaxDistance = clamp(value, 25, 350, 350) end,
+})
 Tabs.Aimbot:CreateText({
-    name = "Attack targeting",
-    text = "The uploaded script's Aimbot hooks automatically turn the character toward other players for attacks. Attack-targeting automation, Universal Reach, and hitbox expansion are not included in this build.",
+    name = "How it works",
+    text = "Uses Guesting Hub's M1 animation ID list. While a supported attack animation plays, your character briefly faces the nearest living survivor in range. The original AutoRotate and shift-lock attribute values are restored afterward.",
 })
 
--- Other utilities
-Tabs.Other:CreateSection({ name = "Character" })
-Tabs.Other:CreateToggle({
-    name = "Ghost Mode (local visual only)", flag = "SimpleGhostMode", value = false,
-    callback = setGhostMode,
+-- Silent Aim controls (Jane Doe Crystal Pinch + Dusekkar mouse-position handler).
+Tabs["Silent Aim"]:CreateSection({ name = "Jane Doe" })
+Tabs["Silent Aim"]:CreateToggle({
+    name = "Crystal Pinch Silent Aim", flag = "SimpleJaneSilentAim", value = false,
+    callback = setSilentJane,
 })
-Tabs.Other:CreateToggle({
-    name = "Ping Display", flag = "SimplePingDisplay", value = false,
-    callback = setPingDisplay,
+Tabs["Silent Aim"]:CreateSection({ name = "Dusekkar" })
+Tabs["Silent Aim"]:CreateToggle({
+    name = "Dusekkar Silent Aim", flag = "SimpleDusekkarSilentAim", value = false,
+    callback = setSilentDusekkar,
 })
-Tabs.Other:CreateDivider({ text = "Automation" })
-Tabs.Other:CreateToggle({
-    name = "Auto Minigames", flag = "SimpleAutoMinigames", value = false,
-    callback = function(value) autoMinigames = value end,
+Tabs["Silent Aim"]:CreateSlider({
+    name = "Movement Prediction", flag = "SimpleSilentPrediction", range = { 0, 2.5 }, increment = 0.05, value = 2.5, suffix = " s",
+    callback = function(value) silentPrediction = clamp(value, 0, 2.5, 2.5) end,
 })
-Tabs.Other:CreateToggle({
-    name = "Auto QTE", flag = "SimpleAutoQTE", value = false,
-    callback = function(value) autoQTE = value end,
-})
-Tabs.Other:CreateSlider({
-    name = "QTE Check Cooldown", flag = "SimpleQTECooldown", range = { 0.5, 4 }, increment = 0.1, value = 1.5, suffix = " s",
-    callback = function(value) qteCooldown = value end,
-})
-Tabs.Other:CreateButton({ name = "Server Hop", callback = serverHop })
-Tabs.Other:CreateButton({ name = "Rejoin Current Server", callback = rejoinServer })
-Tabs.Other:CreateDivider({ text = "Visuals" })
-Tabs.Other:CreateToggle({
-    name = "Full Bright", flag = "SimpleFullBright", value = false,
-    callback = setFullBright,
-})
-Tabs.Other:CreateText({
-    name = "Game object support",
-    text = "This build keeps the SyncSaken-style ESP categories for players, generators, items, traps, sprays, minions and Jane Doe quest markers. Game updates can rename these objects.",
+Tabs["Silent Aim"]:CreateText({
+    name = "Requirements",
+    text = "Jane Doe redirects GetCameraCF during Crystal Pinch. Dusekkar redirects GetMousePosition during its supported dagger animation. These require executor hookfunction/getcallbackvalue support and the game's matching remote callback.",
 })
 
--- Save / Load: Gen2 persists flagged controls automatically and also supports named presets.
+-- Stamina Editor tab.
+Tabs["Stamina Editor"]:CreateSection({ name = "Stamina" })
+Tabs["Stamina Editor"]:CreateToggle({
+    name = "Infinite Stamina", flag = "SimpleInfiniteStamina", value = false,
+    callback = setInfiniteStamina,
+})
+Tabs["Stamina Editor"]:CreateToggle({
+    name = "Enable Stamina Editor", flag = "SimpleStaminaEditor", value = false,
+    callback = setStaminaEditor,
+})
+Tabs["Stamina Editor"]:CreateSlider({
+    name = "Min Stamina", flag = "SimpleStaminaMin", range = { 0, 100 }, increment = 1, value = 0,
+    callback = function(value) staminaSettings.MinStamina = value end,
+})
+Tabs["Stamina Editor"]:CreateSlider({
+    name = "Max Stamina", flag = "SimpleStaminaMax", range = { 10, 300 }, increment = 1, value = 100,
+    callback = function(value) staminaSettings.MaxStamina = value end,
+})
+Tabs["Stamina Editor"]:CreateSlider({
+    name = "Drain Stamina", flag = "SimpleStaminaDrain", range = { 0, 60 }, increment = 1, value = 10,
+    callback = function(value) staminaSettings.StaminaLoss = value end,
+})
+Tabs["Stamina Editor"]:CreateSlider({
+    name = "Gain Stamina", flag = "SimpleStaminaGain", range = { 0, 60 }, increment = 1, value = 20,
+    callback = function(value) staminaSettings.StaminaGain = value end,
+})
+Tabs["Stamina Editor"]:CreateSlider({
+    name = "Sprint Speed", flag = "SimpleSprintSpeed", range = { 8, 40 }, increment = 1, value = 26,
+    callback = function(value) staminaSettings.SprintSpeed = value end,
+})
+Tabs["Stamina Editor"]:CreateText({
+    name = "Restore behavior",
+    text = "Original Sprinting-module values are saved before editing and restored when both Stamina Editor and Infinite Stamina are disabled or the hub unloads.",
+})
+
+-- Killer tab links to the same M1 lock control, while the full configuration lives in Aimbot.
+Tabs.Killers:CreateSection({ name = "Killer Features" })
+Tabs.Killers:CreateToggle({
+    name = "M1 Aimbot", flag = "SimpleKillerM1Aimbot", value = false,
+    callback = setM1Aimbot,
+})
+Tabs.Killers:CreateText({
+    name = "M1 Aimbot",
+    text = "Locks your character toward the nearest living survivor when a supported M1 animation plays. Configure range and duration in the Aimbot tab.",
+})
+
+-- Save / Load tab.
 local activeConfigName = "main"
 Tabs["Save / Load"]:CreateSection({ name = "Configuration" })
 Tabs["Save / Load"]:CreateInput({
-    name = "Preset Name", flag = "SimpleConfigPresetName", value = "main", placeholder = "main",
+    name = "Preset Name", flag = "SimpleConfigName", value = "main", placeholder = "main",
     callback = function(value)
-        local cleaned = tostring(value or ""):gsub("[^%w_%-]", "")
-        if cleaned ~= "" then activeConfigName = cleaned end
+        local safeName = tostring(value or ""):gsub("[^%w_%-]", "")
+        if safeName ~= "" then activeConfigName = safeName end
     end,
 })
 Tabs["Save / Load"]:CreateButton({
     name = "Save Preset", callback = function()
-        local ok, saved = pcall(function() return Window:Save(activeConfigName) end)
-        notify("Save / Load", ok and saved and ("Saved preset: " .. activeConfigName) or "Could not save this preset.", 4)
+        local ok, result = pcall(function() return Window:Save(activeConfigName) end)
+        notify("Save / Load", ok and result and ("Saved " .. activeConfigName) or "Could not save that preset.", 4)
     end,
 })
 Tabs["Save / Load"]:CreateButton({
     name = "Load Preset", callback = function()
-        local ok, loaded = pcall(function() return Window:Load(activeConfigName) end)
-        notify("Save / Load", ok and loaded and ("Loaded preset: " .. activeConfigName) or "Preset not found or could not be loaded.", 4)
+        local ok, result = pcall(function() return Window:Load(activeConfigName) end)
+        notify("Save / Load", ok and result and ("Loaded " .. activeConfigName) or "Preset not found or could not be loaded.", 4)
     end,
 })
 Tabs["Save / Load"]:CreateButton({
     name = "List Saved Presets", callback = function()
-        local ok, list = pcall(function() return Window:ListConfigs() end)
-        if ok and type(list) == "table" then
-            notify("Saved Presets", #list > 0 and table.concat(list, ", ") or "No named presets saved yet.", 6)
-        else
-            notify("Saved Presets", "Could not read the preset list.", 4)
-        end
+        local ok, configs = pcall(function() return Window:ListConfigs() end)
+        notify("Saved Presets", ok and type(configs) == "table" and (#configs > 0 and table.concat(configs, ", ") or "No named presets yet.") or "Could not read saved presets.", 6)
     end,
 })
 Tabs["Save / Load"]:CreateButton({
     name = "Save Default Config", callback = function()
-        local ok, saved = pcall(function() return Window:Save() end)
-        notify("Save / Load", ok and saved and "Default config saved." or "Could not save the default config.", 4)
+        local ok, result = pcall(function() return Window:Save() end)
+        notify("Save / Load", ok and result and "Default config saved." or "Could not save default config.", 4)
     end,
 })
 Tabs["Save / Load"]:CreateButton({
     name = "Load Default Config", callback = function()
-        local ok, loaded = pcall(function() return Window:Load() end)
-        notify("Save / Load", ok and loaded and "Default config loaded." or "Could not load the default config.", 4)
+        local ok, result = pcall(function() return Window:Load() end)
+        notify("Save / Load", ok and result and "Default config loaded." or "Could not load default config.", 4)
     end,
 })
 
+--// Runtime updates and lifecycle
+local function updateHDTAndCombat()
+    if unloading then return end
+
+    -- Box-only Auto Block check. No other attack cue can call this function.
+    if autoBlockEnabled and boxCheckEnabled and isPlayerSurvivor() then
+        local localRoot = getRoot(Character)
+        if localRoot and Killers then
+            local now = os.clock()
+            for _, killer in ipairs(Killers:GetChildren()) do
+                if killer:IsA("Model") and killer ~= Character then
+                    updateBoxAdornment(killer)
+                    local base = getDetectionPart(killer)
+                    local inside = base and isPositionInsideBox(base, localRoot.Position) or false
+                    if not inside then
+                        wasInsideBox[killer] = false
+                    elseif not wasInsideBox[killer] and now - lastBlockAt >= blockCooldown then
+                        local ability = blockMode == "Clone" and "Clone" or "Block"
+                        if fireAbility(ability) then
+                            wasInsideBox[killer] = true
+                            lastBlockAt = now
+                        end
+                    end
+                end
+            end
+        end
+    elseif next(boxAdornments) ~= nil then
+        clearAllBoxes()
+    end
+
+end
+
+track(RunService.RenderStepped:Connect(updateHDTAndCombat))
+
+track(LocalPlayer.CharacterAdded:Connect(function(character)
+    Character = character
+    PlayerGui = safeFind(LocalPlayer, "PlayerGui")
+    if hdtEnabled then task.defer(hookHDTCharacter, character) end
+    if m1AimbotEnabled then
+        stopM1Lock()
+        task.defer(hookM1Character, character)
+    end
+end))
+
+if Killers then
+    track(Killers.ChildAdded:Connect(function(killer)
+        if autoBlockEnabled and boxCheckEnabled then task.defer(updateBoxAdornment, killer) end
+    end))
+    track(Killers.ChildRemoved:Connect(function(killer)
+        clearBox(killer)
+    end))
+end
+
 local function disableAll()
     autoBlockEnabled = false
+    boxCheckEnabled = false
+    autoPunchEnabled = false
     hdtEnabled = false
-    m1BoxEnabled = false
-    clearAllM1Boxes()
-    autoMinigames = false
-    autoQTE = false
-    setInfiniteStamina(false)
-    setGhostMode(false)
-    setPingDisplay(false)
-    setFullBright(false)
+    setM1Aimbot(false)
+    silentJaneEnabled = false
+    silentDusekkarEnabled = false
+    clearAllBoxes()
+    restoreHDT()
+    disconnect(hdtAnimatorConnection)
+    hdtAnimatorConnection = nil
+    disconnect(hdtCharacterConnection)
+    hdtCharacterConnection = nil
 
-    for category, system in pairs(ESP) do
-        if system then system:Cleanup() end
-        ESP[category] = nil
-    end
-    for killer in pairs(killerStates) do clearKillerState(killer) end
-    table.clear(pendingAttacks)
-    clearAllM1Boxes()
+    staminaInfinite = false
+    staminaEditorEnabled = false
+    if not staminaLoopRunning then restoreStaminaOriginals() end
 end
 
 local function cleanup()
     if unloading then return end
     unloading = true
     disableAll()
+    if networkTable and originalSetConnection and networkTable.SetConnection == wrappedSetConnection then
+        pcall(function() networkTable.SetConnection = originalSetConnection end)
+    end
     for _, connection in ipairs(globalConnections) do disconnect(connection) end
     table.clear(globalConnections)
 end
 
+track(RunService.Heartbeat:Connect(function()
+    if Window.unloaded and not unloading then
+        cleanup()
+    end
+end))
+
 Tabs["Save / Load"]:CreateButton({
-    name = "Panic: Disable All Features", callback = function()
+    name = "Panic: Disable All", callback = function()
         disableAll()
-        notify("Simple Hub", "All active features were disabled.", 3)
+        notify("Simple Hub", "All active features disabled.", 3)
     end,
 })
 Tabs["Save / Load"]:CreateButton({
@@ -1635,63 +1226,5 @@ Tabs["Save / Load"]:CreateButton({
     end,
 })
 
---// Per-simulation-frame snapshot. This is the one shared source used by Auto Block prediction.
-track(simulationSignal:Connect(refreshVelocityCache))
-refreshVelocityCache()
-
---// Central update loop
-track(RunService.Heartbeat:Connect(function()
-    if unloading then return end
-    if Window.unloaded then
-        cleanup()
-        return
-    end
-
-    if autoBlockEnabled and not isPlayerKiller() then
-        local now = os.clock()
-        for killer, cue in pairs(pendingAttacks) do
-            if not killer or not killer.Parent or now > cue.Expires then
-                pendingAttacks[killer] = nil
-            elseif triggerBlock(killer) then
-                pendingAttacks[killer] = nil
-            end
-        end
-    end
-
-    if autoMinigames and autoQTE then
-        solveKnownQTE()
-    end
-end))
-
---// Character lifecycle
-track(LocalPlayer.CharacterAdded:Connect(function(character)
-    Character = character
-    PlayerGui = safeWait(LocalPlayer, "PlayerGui", 5)
-    if ghostEnabled then task.defer(applyGhostToCharacter, character) end
-end))
-
-track(LocalPlayer.CharacterRemoving:Connect(function(character)
-    if ghostEnabled then restoreGhost() end
-end))
-
-if Killers then
-    track(Killers.ChildAdded:Connect(function(killer)
-        if shouldWatchKillerAttacks() then task.defer(hookKiller, killer) end
-    end))
-    track(Killers.ChildRemoved:Connect(function(killer)
-        clearKillerState(killer)
-    end))
-end
-
---// Start attack watchers so the M1 box works even before Auto Parry is enabled.
-if Killers then
-    for _, killer in ipairs(Killers:GetChildren()) do hookKiller(killer) end
-end
-
---// Initial scan
-if Assets then
-    task.delay(1, function()
-        if not unloading then reloadBlockAssets() end
-    end)
-end
-notify("Simple Hub", "Loaded. Open tabs to configure features.", 4)
+-- One-time startup scan; no Auto Block cues are scanned or registered.
+notify("Simple Hub", "Loaded. Auto Block uses the box check only.", 4)
