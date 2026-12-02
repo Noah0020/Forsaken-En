@@ -35,6 +35,118 @@ local function ChainsawGetVel(part)
 end
 _G.ChainsawGetVel = ChainsawGetVel
 
+-- Guesting-style Auto Aim + Jane Doe Aim
+_G.ChainsawAutoAim = _G.ChainsawAutoAim or {
+    enabled = false,
+    janeDoe = false,
+    prediction = 0.45,
+    range = 80,
+    smoothness = 0.35,
+}
+local function ChainsawAimGetSurvivors()
+    local list = {}
+    local pf = Workspace:FindFirstChild("Players")
+    local sf = pf and pf:FindFirstChild("Survivors")
+    if sf then
+        for _, s in ipairs(sf:GetChildren()) do
+            if s:IsA("Model") and s ~= LP.Character then
+                local hrp = s:FindFirstChild("HumanoidRootPart")
+                local hum = s:FindFirstChildOfClass("Humanoid")
+                if hrp and hum and hum.Health > 0 then list[#list+1] = hrp end
+            end
+        end
+    end
+    return list
+end
+local function ChainsawAimGetKillers()
+    local list = {}
+    local pf = Workspace:FindFirstChild("Players")
+    local kf = pf and pf:FindFirstChild("Killers")
+    if kf then
+        for _, k in ipairs(kf:GetChildren()) do
+            if k:IsA("Model") and k ~= LP.Character then
+                local hrp = k:FindFirstChild("HumanoidRootPart")
+                local hum = k:FindFirstChildOfClass("Humanoid")
+                if hrp and hum and hum.Health > 0 then list[#list+1] = hrp end
+            end
+        end
+    end
+    return list
+end
+local function ChainsawPickTarget(parts, fromPos, range)
+    local best, bd = nil, range or 80
+    for _, p in ipairs(parts) do
+        local d = (p.Position - fromPos).Magnitude
+        if d < bd then bd = d; best = p end
+    end
+    return best
+end
+local function ChainsawAimAt(part, pred, smooth)
+    local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp or not part then return end
+    local vel = _G.ChainsawGetVel and _G.ChainsawGetVel(part) or Vector3.zero
+    local aimPos = part.Position + vel * (pred or 0.45)
+    local look = CFrame.lookAt(hrp.Position, aimPos)
+    local s = math.clamp(smooth or 0.35, 0.05, 1)
+    hrp.CFrame = hrp.CFrame:Lerp(CFrame.new(hrp.Position) * (look - look.Position), s)
+end
+-- Auto aim when local is killer: lock survivors; when survivor: lock killers
+RunService.RenderStepped:Connect(function()
+    local cfg = _G.ChainsawAutoAim
+    if not cfg or not cfg.enabled then return end
+    local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    local isKiller = false
+    local pf = Workspace:FindFirstChild("Players")
+    local kf = pf and pf:FindFirstChild("Killers")
+    if kf and LP.Character then
+        local a = LP.Character
+        while a do
+            if a == kf then isKiller = true break end
+            a = a.Parent
+        end
+    end
+    local target
+    if isKiller then
+        target = ChainsawPickTarget(ChainsawAimGetSurvivors(), hrp.Position, cfg.range)
+    else
+        target = ChainsawPickTarget(ChainsawAimGetKillers(), hrp.Position, cfg.range)
+    end
+    if target then ChainsawAimAt(target, cfg.prediction, cfg.smoothness) end
+end)
+-- Jane Doe aim: when firing Jane abilities, snap to nearest survivor with lead
+pcall(function()
+    if not hookmetamethod then return end
+    local old
+    old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+        local method = getnamecallmethod()
+        local args = {...}
+        if method == "FireServer" and args[1] == "UseActorAbility" then
+            local cfg = _G.ChainsawAutoAim
+            if cfg and cfg.janeDoe then
+                local ability = args[2]
+                local name = nil
+                if type(ability) == "table" then
+                    -- try buffer/string
+                    name = tostring(ability[1] or ability)
+                else
+                    name = tostring(ability)
+                end
+                local lname = string.lower(name or "")
+                if string.find(lname, "jane", 1, true) or string.find(lname, "axe", 1, true) or string.find(lname, "trap", 1, true) then
+                    local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+                    if hrp then
+                        local t = ChainsawPickTarget(ChainsawAimGetSurvivors(), hrp.Position, cfg.range or 80)
+                        if t then ChainsawAimAt(t, cfg.prediction or 0.5, 1) end
+                    end
+                end
+            end
+        end
+        return old(self, ...)
+    end))
+end)
+
+
 local Window = Library:CreateWindow({
     Title = "Chainsaw Hub",
     Footer = LP.Name .. " | " .. gameName,
@@ -1420,12 +1532,29 @@ _G.AutoBlockConnections = {}
 
 -- Chainsaw Hub sound_blockstart IDs
 local sound_blockstart = {
-    ["rbxassetid://132298811847315"] = true, ["rbxassetid://81114852524420"] = true,
-    ["rbxassetid://123825742002486"] = true, ["rbxassetid://116616310968045"] = true,
-    ["rbxassetid://102808968188291"] = true, ["rbxassetid://117828699507982"] = true,
-    ["rbxassetid://125854302746190"] = true, ["rbxassetid://18568553101"] = true,
-    ["rbxassetid://95135835034592"] = true, ["rbxassetid://135209101640984"] = true,
-    ["rbxassetid://91165993312513"] = true, ["rbxassetid://82772022662025"] = true,
+    ["rbxassetid://12222208"] = true, ["rbxassetid://12222216"] = true, ["rbxassetid://18511965048"] = true, ["rbxassetid://18568553101"] = true, ["rbxassetid://70626755789950"] = true,
+    ["rbxassetid://70739368096233"] = true, ["rbxassetid://71805956520207"] = true, ["rbxassetid://72085713525541"] = true, ["rbxassetid://73662192846371"] = true, ["rbxassetid://74809026448465"] = true,
+    ["rbxassetid://74842815979546"] = true, ["rbxassetid://75330693422988"] = true, ["rbxassetid://77649238882198"] = true, ["rbxassetid://79391273191671"] = true, ["rbxassetid://79612713897495"] = true,
+    ["rbxassetid://79980897195554"] = true, ["rbxassetid://80516583309685"] = true, ["rbxassetid://81114852524420"] = true, ["rbxassetid://82221759983649"] = true, ["rbxassetid://82772022662025"] = true,
+    ["rbxassetid://82843272472677"] = true, ["rbxassetid://84307400688050"] = true, ["rbxassetid://85853080745515"] = true, ["rbxassetid://86174610237192"] = true, ["rbxassetid://86506028049034"] = true,
+    ["rbxassetid://88589682639517"] = true, ["rbxassetid://89004992452376"] = true, ["rbxassetid://91165993312513"] = true, ["rbxassetid://92869747208256"] = true, ["rbxassetid://93299090238530"] = true,
+    ["rbxassetid://94273783714662"] = true, ["rbxassetid://94317217837143"] = true, ["rbxassetid://94632255644411"] = true, ["rbxassetid://95079963655241"] = true, ["rbxassetid://95135835034592"] = true,
+    ["rbxassetid://95863147467940"] = true, ["rbxassetid://96117920303138"] = true, ["rbxassetid://96594507550917"] = true, ["rbxassetid://98111231282218"] = true, ["rbxassetid://98675142200448"] = true,
+    ["rbxassetid://98733709078792"] = true, ["rbxassetid://98742773509325"] = true, ["rbxassetid://98866992038428"] = true, ["rbxassetid://99215225043220"] = true, ["rbxassetid://99856718263455"] = true,
+    ["rbxassetid://99918466107008"] = true, ["rbxassetid://100600301396617"] = true, ["rbxassetid://101199185291628"] = true, ["rbxassetid://101553872555606"] = true, ["rbxassetid://101698569375359"] = true,
+    ["rbxassetid://102808968188291"] = true, ["rbxassetid://104910828105172"] = true, ["rbxassetid://105204810054381"] = true, ["rbxassetid://105207247877248"] = true, ["rbxassetid://105516183226360"] = true,
+    ["rbxassetid://105840448036441"] = true, ["rbxassetid://106836941416453"] = true, ["rbxassetid://107345261604889"] = true, ["rbxassetid://107401225947000"] = true, ["rbxassetid://108360420637223"] = true,
+    ["rbxassetid://108610718831698"] = true, ["rbxassetid://108651070773439"] = true, ["rbxassetid://108907358619313"] = true, ["rbxassetid://109348678063422"] = true, ["rbxassetid://109570290393196"] = true,
+    ["rbxassetid://111295935549452"] = true, ["rbxassetid://112809109188560"] = true, ["rbxassetid://113413858159336"] = true, ["rbxassetid://114481520550129"] = true, ["rbxassetid://115026634746636"] = true,
+    ["rbxassetid://115343460993527"] = true, ["rbxassetid://115678417928765"] = true, ["rbxassetid://116468089135195"] = true, ["rbxassetid://116581754553533"] = true, ["rbxassetid://116616310968045"] = true,
+    ["rbxassetid://117173212095661"] = true, ["rbxassetid://117231507259853"] = true, ["rbxassetid://117828699507982"] = true, ["rbxassetid://118562842802948"] = true, ["rbxassetid://119583605486352"] = true,
+    ["rbxassetid://119664480754070"] = true, ["rbxassetid://119942598489800"] = true, ["rbxassetid://120749612844426"] = true, ["rbxassetid://121853342688333"] = true, ["rbxassetid://121954639447247"] = true,
+    ["rbxassetid://122398404613193"] = true, ["rbxassetid://123825742002486"] = true, ["rbxassetid://123835423223220"] = true, ["rbxassetid://123923371062204"] = true, ["rbxassetid://124234993291213"] = true,
+    ["rbxassetid://124903763333174"] = true, ["rbxassetid://125213046326879"] = true, ["rbxassetid://125854302746190"] = true, ["rbxassetid://126469686116453"] = true, ["rbxassetid://127557531826290"] = true,
+    ["rbxassetid://128195973631079"] = true, ["rbxassetid://128367348686124"] = true, ["rbxassetid://128856426573270"] = true, ["rbxassetid://131123355704017"] = true, ["rbxassetid://132160759837000"] = true,
+    ["rbxassetid://132298811847315"] = true, ["rbxassetid://132581672170205"] = true, ["rbxassetid://133709029886490"] = true, ["rbxassetid://134720314512566"] = true, ["rbxassetid://135209101640984"] = true,
+    ["rbxassetid://135256560060972"] = true, ["rbxassetid://135319730390518"] = true, ["rbxassetid://136323728355613"] = true, ["rbxassetid://137809737339569"] = true, ["rbxassetid://138047522440301"] = true,
+    ["rbxassetid://139996647355899"] = true, ["rbxassetid://140242176732868"] = true,
 }
 local BLOCK_SOUND_NUM = {}
 for key in pairs(sound_blockstart) do
@@ -2297,6 +2426,51 @@ MenuGroup:AddDivider()
 MenuGroup:AddLabel("Menu bind"):AddKeyPicker("MenuKeybind", { Default = "RightShift", NoUI = true, Text = "Menu keybind" })
 MenuGroup:AddButton("Unload", function() Library:Unload() end)
 Library.ToggleKeybind = Options.MenuKeybind
+
+pcall(function()
+    local aimTab = Tabs["Aimbot"] or Tabs.Aimbot
+    if not aimTab then return end
+    local g = aimTab:AddLeftGroupbox("Chainsaw Auto Aim", "crosshair")
+    g:AddToggle("ChainsawAutoAimToggle", {
+        Text = "Guesting Auto Aim",
+        Default = false,
+        Callback = function(v)
+            _G.ChainsawAutoAim.enabled = v
+        end,
+    })
+    g:AddToggle("ChainsawJaneDoeToggle", {
+        Text = "Jane Doe Aim",
+        Default = false,
+        Callback = function(v)
+            _G.ChainsawAutoAim.janeDoe = v
+        end,
+    })
+    g:AddSlider("ChainsawAimPred", {
+        Text = "Prediction",
+        Default = 0.45,
+        Min = 0,
+        Max = 2,
+        Rounding = 2,
+        Callback = function(v) _G.ChainsawAutoAim.prediction = v end,
+    })
+    g:AddSlider("ChainsawAimRange", {
+        Text = "Range",
+        Default = 80,
+        Min = 10,
+        Max = 200,
+        Rounding = 0,
+        Callback = function(v) _G.ChainsawAutoAim.range = v end,
+    })
+    g:AddSlider("ChainsawAimSmooth", {
+        Text = "Smoothness",
+        Default = 0.35,
+        Min = 0.05,
+        Max = 1,
+        Rounding = 2,
+        Callback = function(v) _G.ChainsawAutoAim.smoothness = v end,
+    })
+end)
+
 ThemeManager:SetLibrary(Library)
 ThemeManager:SetDefaultTheme({ BackgroundColor = Color3.fromRGB(28, 28, 30), AccentColor = Color3.fromRGB(120, 120, 125), OutlineColor = Color3.fromRGB(55, 55, 60), FontColor = Color3.fromRGB(210, 210, 215), FontFace = Enum.Font.Jura })
 SaveManager:SetLibrary(Library)
