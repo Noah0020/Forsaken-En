@@ -14,29 +14,69 @@ pcall(function()
 end)
 
 local function safeHttpGet(url)
-    local ok, body = pcall(function()
+    local body
+    local ok, res = pcall(function()
         return game:HttpGet(url)
     end)
-    if ok and type(body) == "string" and #body > 50 then
-        return body
+    if ok and type(res) == "string" and #res > 50 then
+        return res
+    end
+    ok, res = pcall(function()
+        return game:HttpGetAsync(url)
+    end)
+    if ok and type(res) == "string" and #res > 50 then
+        return res
+    end
+    ok, res = pcall(function()
+        if syn and syn.request then
+            local r = syn.request({ Url = url, Method = "GET" })
+            return r and r.Body
+        end
+        if request then
+            local r = request({ Url = url, Method = "GET" })
+            return r and r.Body
+        end
+        if http and http.request then
+            local r = http.request({ Url = url, Method = "GET" })
+            return r and r.Body
+        end
+        if http_request then
+            local r = http_request({ Url = url, Method = "GET" })
+            return r and r.Body
+        end
+        return nil
+    end)
+    if ok and type(res) == "string" and #res > 50 then
+        return res
     end
     return nil
 end
 
+local loadfn = loadstring or load
+if not loadfn then
+    pcall(function()
+        loadfn = getfenv().loadstring or getfenv().load
+    end)
+end
+if not loadfn then
+    warn("[Chainsaw Hub] No loadstring/load on this executor.")
+end
+
 local function safeLoad(url, label)
+    if not loadfn then return nil end
     local body = safeHttpGet(url)
     if not body then
         warn("[Chainsaw Hub] HttpGet failed:", label or url)
         return nil
     end
-    local chunk, err = loadstring(body)
+    local chunk, err = loadfn(body)
     if not chunk then
-        warn("[Chainsaw Hub] loadstring failed:", label or url, err)
+        warn("[Chainsaw Hub] compile failed:", label or url, tostring(err))
         return nil
     end
     local ok, result = pcall(chunk)
     if not ok then
-        warn("[Chainsaw Hub] library runtime error:", label or url, result)
+        warn("[Chainsaw Hub] library runtime error:", label or url, tostring(result))
         return nil
     end
     return result
@@ -48,12 +88,27 @@ local ThemeManager = safeLoad(repo .. "addons/ThemeManager.lua", "ThemeManager")
 local SaveManager = safeLoad(repo .. "addons/SaveManager.lua", "SaveManager")
 
 if not Library then
-    -- one alternate mirror attempt
     Library = safeLoad("https://raw.githubusercontent.com/violin-suzutsuki/LinoriaLib/main/Library.lua", "Linoria fallback")
 end
 
 if not Library then
-    warn("[Chainsaw Hub] UI library failed to load. Check HttpGet / allow HTTP requests in your executor.")
+    -- last resort: WindUI (Guesting style)
+    local windBody = safeHttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua")
+    if windBody and loadfn then
+        local chunk = loadfn(windBody)
+        if chunk then
+            local ok, lib = pcall(chunk)
+            if ok and lib then
+                Library = lib
+                getgenv().ChainsawUsingWindUI = true
+                warn("[Chainsaw Hub] Loaded WindUI fallback (layout differs from Obsidian).")
+            end
+        end
+    end
+end
+
+if not Library then
+    warn("[Chainsaw Hub] UI library failed to load. Enable HTTP / allowlist GitHub in your executor.")
     return
 end
 
