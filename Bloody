@@ -1,388 +1,151 @@
 local Players = game:GetService("Players")
 local LP = Players.LocalPlayer
 local MarketplaceService = game:GetService("MarketplaceService")
+local gameName = MarketplaceService:GetProductInfo(game.PlaceId).Name
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 local UserInputService = game:GetService("UserInputService")
 local Debris = game:GetService("Debris")
 local Lighting = game:GetService("Lighting")
-
-local gameName = "Forsaken"
-pcall(function()
-    gameName = MarketplaceService:GetProductInfo(game.PlaceId).Name
-end)
-
-local function safeHttpGet(url)
-    local body
-    local ok, res = pcall(function()
-        return game:HttpGet(url)
-    end)
-    if ok and type(res) == "string" and #res > 50 then
-        return res
-    end
-    ok, res = pcall(function()
-        return game:HttpGetAsync(url)
-    end)
-    if ok and type(res) == "string" and #res > 50 then
-        return res
-    end
-    ok, res = pcall(function()
-        if syn and syn.request then
-            local r = syn.request({ Url = url, Method = "GET" })
-            return r and r.Body
-        end
-        if request then
-            local r = request({ Url = url, Method = "GET" })
-            return r and r.Body
-        end
-        if http and http.request then
-            local r = http.request({ Url = url, Method = "GET" })
-            return r and r.Body
-        end
-        if http_request then
-            local r = http_request({ Url = url, Method = "GET" })
-            return r and r.Body
-        end
-        return nil
-    end)
-    if ok and type(res) == "string" and #res > 50 then
-        return res
-    end
-    return nil
-end
-
-local loadfn = loadstring or load
-if not loadfn then
-    pcall(function()
-        loadfn = getfenv().loadstring or getfenv().load
-    end)
-end
-if not loadfn then
-    warn("[Chainsaw Hub] No loadstring/load on this executor.")
-end
-
-local function safeLoad(url, label)
-    if not loadfn then return nil end
-    local body = safeHttpGet(url)
-    if not body then
-        warn("[Chainsaw Hub] HttpGet failed:", label or url)
-        return nil
-    end
-    local chunk, err = loadfn(body)
-    if not chunk then
-        warn("[Chainsaw Hub] compile failed:", label or url, tostring(err))
-        return nil
-    end
-    local ok, result = pcall(chunk)
-    if not ok then
-        warn("[Chainsaw Hub] library runtime error:", label or url, tostring(result))
-        return nil
-    end
-    return result
-end
-
 local repo = "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/"
-local Library = safeLoad(repo .. "Library.lua", "Obsidian Library")
-local ThemeManager = safeLoad(repo .. "addons/ThemeManager.lua", "ThemeManager")
-local SaveManager = safeLoad(repo .. "addons/SaveManager.lua", "SaveManager")
+local Library = loadstring(game:HttpGet(repo .. "Library.lua"))()
+local ThemeManager = loadstring(game:HttpGet(repo .. "addons/ThemeManager.lua"))()
+local SaveManager = loadstring(game:HttpGet(repo .. "addons/SaveManager.lua"))()
+local Options = Library.Options
+local Toggles = Library.Toggles
+Library.ForceCheckbox = false
+Library.ShowToggleFrameInKeybinds = true
 
-if not Library then
-    Library = safeLoad("https://raw.githubusercontent.com/violin-suzutsuki/LinoriaLib/main/Library.lua", "Linoria fallback")
+-- Chainsaw Hub: Guesting-style velocity cache for aim prediction
+local ChainsawVelCache = { frame = -1, data = {} }
+local function ChainsawGetVel(part)
+    if not part then return Vector3.zero end
+    local frame = math.floor(os.clock() * 60)
+    if ChainsawVelCache.frame ~= frame then
+        ChainsawVelCache.frame = frame
+        table.clear(ChainsawVelCache.data)
+    end
+    local c = ChainsawVelCache.data[part]
+    if c then return c end
+    local v = Vector3.zero
+    pcall(function() v = part.AssemblyLinearVelocity end)
+    ChainsawVelCache.data[part] = v
+    return v
 end
+_G.ChainsawGetVel = ChainsawGetVel
 
-if not Library then
-    -- last resort: WindUI (Guesting style)
-    local windBody = safeHttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua")
-    if windBody and loadfn then
-        local chunk = loadfn(windBody)
-        if chunk then
-            local ok, lib = pcall(chunk)
-            if ok and lib then
-                Library = lib
-                getgenv().ChainsawUsingWindUI = true
-                warn("[Chainsaw Hub] Loaded WindUI fallback (layout differs from Obsidian).")
+-- Guesting-style Auto Aim + Jane Doe Aim
+_G.ChainsawAutoAim = _G.ChainsawAutoAim or {
+    enabled = false,
+    janeDoe = false,
+    prediction = 0.45,
+    range = 80,
+    smoothness = 0.35,
+}
+local function ChainsawAimGetSurvivors()
+    local list = {}
+    local pf = Workspace:FindFirstChild("Players")
+    local sf = pf and pf:FindFirstChild("Survivors")
+    if sf then
+        for _, s in ipairs(sf:GetChildren()) do
+            if s:IsA("Model") and s ~= LP.Character then
+                local hrp = s:FindFirstChild("HumanoidRootPart")
+                local hum = s:FindFirstChildOfClass("Humanoid")
+                if hrp and hum and hum.Health > 0 then list[#list+1] = hrp end
             end
         end
     end
+    return list
 end
-
-if not Library then
-    warn("[Chainsaw Hub] UI library failed to load. Enable HTTP / allowlist GitHub in your executor.")
-    return
-end
-
-local Options = Library.Options or {}
-local Toggles = Library.Toggles or {}
-pcall(function()
-    Library.ForceCheckbox = false
-    Library.ShowToggleFrameInKeybinds = true
-end)
-
--- Guesting Hub Auto Aim + Silent Aim + HDT
-getgenv().PlayersFolder = Workspace:FindFirstChild("Players")
-getgenv().KillersFolder = getgenv().PlayersFolder and getgenv().PlayersFolder:FindFirstChild("Killers")
-getgenv().SurvivorsFolder = getgenv().PlayersFolder and getgenv().PlayersFolder:FindFirstChild("Survivors")
-getgenv().Camera = Workspace.CurrentCamera
-getgenv().LocalPlayer = LP
-getgenv().RunService = RunService
-getgenv().GlobalAimlockMode = getgenv().GlobalAimlockMode or "Character Lock"
-getgenv().GlobalAimbotToggle = false
-getgenv().SelectedAimbots = getgenv().SelectedAimbots or {}
-getgenv().ActiveAnimLookup = {}
-getgenv().LastFinishedTrack = nil
-getgenv().ActiveLock = { IsActive = false, Target = nil, StartTime = 0, Mode = "", Track = nil }
-getgenv().AimbotValues = {
-    Guest1337 = { Enabled = false, Distance = 50, LockDuration = 1.3, Prediction = 0 },
-    Shedlekey = { Enabled = false, Distance = 29, LockDuration = 1.2, Prediction = 0 },
-    TwoTime = { Enabled = false, Distance = 29, LockDuration = 0.9, Prediction = 0 },
-    Chance = { Enabled = false, LockDuration = 1.5, Prediction = 3, FreezeChar = false },
-    Pizza = { Enabled = false, Distance = 50, LockDuration = 1.2, Prediction = 0, TargetMode = "Nearest One" },
-    JaneDoe = { Enabled = false, Distance = 50, LockDuration = 1.1, Prediction = 0 },
-}
-getgenv().AnimationData = {
-    Guest1337 = {}, Shedlekey = {}, TwoTime = { ["100725497418533"] = true },
-    Chance = {}, Pizza = { ["114155003741146"] = true }, JaneDoe = {},
-}
-pcall(function()
-    local assets = ReplicatedStorage:FindFirstChild("Assets")
-    local roots = {}
-    if assets then
-        roots[#roots+1] = assets:FindFirstChild("Survivors")
-        local skins = assets:FindFirstChild("Skins")
-        if skins then roots[#roots+1] = skins:FindFirstChild("Survivors") end
-    end
-    local function add(mode, val)
-        if not val then return end
-        if type(val) == "table" then for _, v in pairs(val) do add(mode, v) end return end
-        local m = tostring(val):match("%d+")
-        if m then getgenv().AnimationData[mode][m] = true end
-    end
-    for _, root in ipairs(roots) do
-        if root then
-            for _, d in ipairs(root:GetDescendants()) do
-                if d:IsA("ModuleScript") and d.Name == "Config" then
-                    local ok, result = pcall(require, d)
-                    if ok and type(result) == "table" and type(result.Animations) == "table" then
-                        local a = result.Animations
-                        add("Guest1337", a.Punch); add("Guest1337", a.ParryPunch)
-                        add("Shedlekey", a.Slash); add("JaneDoe", a.Axe); add("Chance", a.AimGun)
-                    end
-                end
+local function ChainsawAimGetKillers()
+    local list = {}
+    local pf = Workspace:FindFirstChild("Players")
+    local kf = pf and pf:FindFirstChild("Killers")
+    if kf then
+        for _, k in ipairs(kf:GetChildren()) do
+            if k:IsA("Model") and k ~= LP.Character then
+                local hrp = k:FindFirstChild("HumanoidRootPart")
+                local hum = k:FindFirstChildOfClass("Humanoid")
+                if hrp and hum and hum.Health > 0 then list[#list+1] = hrp end
             end
         end
     end
-end)
-getgenv().rebuildAnimLookup = function()
-    local lookup = {}
-    for mode, anims in pairs(getgenv().AnimationData) do
-        if getgenv().AimbotValues[mode] and getgenv().AimbotValues[mode].Enabled then
-            for id in pairs(anims) do lookup[id] = mode end
-        end
-    end
-    getgenv().ActiveAnimLookup = lookup
+    return list
 end
-getgenv().applySelection = function()
-    for _, v in pairs(getgenv().AimbotValues) do v.Enabled = false end
-    if getgenv().GlobalAimbotToggle then
-        for _, name in ipairs(getgenv().SelectedAimbots) do
-            if getgenv().AimbotValues[name] then getgenv().AimbotValues[name].Enabled = true end
-        end
-    end
-    getgenv().rebuildAnimLookup()
-end
-getgenv().updateFolders = function()
-    getgenv().PlayersFolder = Workspace:FindFirstChild("Players")
-    if getgenv().PlayersFolder then
-        getgenv().KillersFolder = getgenv().PlayersFolder:FindFirstChild("Killers")
-        getgenv().SurvivorsFolder = getgenv().PlayersFolder:FindFirstChild("Survivors")
-    end
-end
-getgenv().getNearestKiller = function(maxDist)
-    getgenv().updateFolders()
-    local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
-    if not hrp or not getgenv().KillersFolder then return nil end
-    local best, bd = nil, maxDist or 9999
-    for _, child in ipairs(getgenv().KillersFolder:GetChildren()) do
-        local hr = child:FindFirstChild("HumanoidRootPart")
-        local hum = child:FindFirstChildOfClass("Humanoid")
-        if hr and hum and hum.Health > 0 then
-            local d = (hr.Position - hrp.Position).Magnitude
-            if d <= bd then bd = d; best = child end
-        end
+local function ChainsawPickTarget(parts, fromPos, range)
+    local best, bd = nil, range or 80
+    for _, p in ipairs(parts) do
+        local d = (p.Position - fromPos).Magnitude
+        if d < bd then bd = d; best = p end
     end
     return best
 end
-getgenv().getNearestSurvivor = function(maxDist, mode)
-    getgenv().updateFolders()
+local function ChainsawAimAt(part, pred, smooth)
     local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
-    if not hrp or not getgenv().SurvivorsFolder then return nil end
-    local best, score = nil, mode == "Lowest HP" and math.huge or (maxDist or 9999)
-    for _, child in ipairs(getgenv().SurvivorsFolder:GetChildren()) do
-        if child ~= LP.Character then
-            local hr = child:FindFirstChild("HumanoidRootPart")
-            local hum = child:FindFirstChildOfClass("Humanoid")
-            if hr and hum and hum.Health > 0 then
-                if mode == "Lowest HP" then
-                    if hum.Health < score then score = hum.Health; best = child end
-                else
-                    local d = (hr.Position - hrp.Position).Magnitude
-                    if d <= score then score = d; best = child end
-                end
-            end
+    if not hrp or not part then return end
+    local vel = _G.ChainsawGetVel and _G.ChainsawGetVel(part) or Vector3.zero
+    local aimPos = part.Position + vel * (pred or 0.45)
+    local look = CFrame.lookAt(hrp.Position, aimPos)
+    local s = math.clamp(smooth or 0.35, 0.05, 1)
+    hrp.CFrame = hrp.CFrame:Lerp(CFrame.new(hrp.Position) * (look - look.Position), s)
+end
+-- Auto aim when local is killer: lock survivors; when survivor: lock killers
+RunService.RenderStepped:Connect(function()
+    local cfg = _G.ChainsawAutoAim
+    if not cfg or not cfg.enabled then return end
+    local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    local isKiller = false
+    local pf = Workspace:FindFirstChild("Players")
+    local kf = pf and pf:FindFirstChild("Killers")
+    if kf and LP.Character then
+        local a = LP.Character
+        while a do
+            if a == kf then isKiller = true break end
+            a = a.Parent
         end
     end
-    return best
-end
-getgenv().freezeCharacter = function(char, freeze)
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not hum then return end
-    if freeze then
-        getgenv().OriginalWalkSpeed = getgenv().OriginalWalkSpeed or hum.WalkSpeed
-        hum.WalkSpeed = 0
+    local target
+    if isKiller then
+        target = ChainsawPickTarget(ChainsawAimGetSurvivors(), hrp.Position, cfg.range)
     else
-        hum.WalkSpeed = getgenv().OriginalWalkSpeed or 16
-        getgenv().OriginalWalkSpeed = nil
+        target = ChainsawPickTarget(ChainsawAimGetKillers(), hrp.Position, cfg.range)
     end
-end
-getgenv().checkAnimations = function()
-    local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
-    if not hum or next(getgenv().ActiveAnimLookup) == nil then return nil, nil end
-    local animator = hum:FindFirstChildOfClass("Animator") or hum
-    local tracks = {}
-    pcall(function() tracks = animator:GetPlayingAnimationTracks() end)
-    for _, track in ipairs(tracks) do
-        if track ~= getgenv().LastFinishedTrack and track.IsPlaying and track.Animation then
-            local id = tostring(track.Animation.AnimationId):match("%d+")
-            local mode = id and getgenv().ActiveAnimLookup[id]
-            if mode then return mode, track end
-        end
-    end
-    return nil, nil
-end
-do
-    local scanCounter, pendingMode, pendingTrack = 0, nil, nil
-    RunService.RenderStepped:Connect(function()
-        if getgenv().LastFinishedTrack and not getgenv().LastFinishedTrack.IsPlaying then
-            getgenv().LastFinishedTrack = nil
-        end
-        if next(getgenv().ActiveAnimLookup) == nil and not getgenv().ActiveLock.IsActive then return end
-        local char = LP.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if not hrp then return end
-        if not getgenv().ActiveLock.IsActive then
-            if hum and hum.AutoRotate == false then hum.AutoRotate = true end
-            scanCounter += 1
-            if scanCounter >= 3 then
-                scanCounter = 0
-                pendingMode, pendingTrack = getgenv().checkAnimations()
-            end
-            if pendingMode and pendingTrack then
-                local vals = getgenv().AimbotValues[pendingMode]
-                local target
-                if pendingMode == "Pizza" then
-                    target = getgenv().getNearestSurvivor(vals.Distance, vals.TargetMode or "Nearest One")
-                elseif pendingMode == "Chance" then
-                    target = getgenv().getNearestKiller(9999)
-                else
-                    local unlim = pendingMode == "Guest1337" or pendingMode == "JaneDoe"
-                    target = getgenv().getNearestKiller(unlim and 9999 or vals.Distance)
-                end
-                if target then
-                    getgenv().ActiveLock.IsActive = true
-                    getgenv().ActiveLock.Target = target
-                    getgenv().ActiveLock.StartTime = tick()
-                    getgenv().ActiveLock.Mode = pendingMode
-                    getgenv().ActiveLock.Track = pendingTrack
-                    local modeSaved = pendingMode
-                    pendingMode, pendingTrack = nil, nil
-                    if hum then hum.AutoRotate = false end
-                    if modeSaved == "Chance" and vals.FreezeChar then getgenv().freezeCharacter(char, true) end
-                end
-            end
-            return
-        end
-        local mode = getgenv().ActiveLock.Mode
-        local vals = getgenv().AimbotValues[mode]
-        if not vals then getgenv().ActiveLock.IsActive = false return end
-        local elapsed = tick() - getgenv().ActiveLock.StartTime
-        local thrp = getgenv().ActiveLock.Target and getgenv().ActiveLock.Target:FindFirstChild("HumanoidRootPart")
-        local thum = getgenv().ActiveLock.Target and getgenv().ActiveLock.Target:FindFirstChildOfClass("Humanoid")
-        if elapsed > vals.LockDuration or not thrp or (thum and thum.Health <= 0) then
-            getgenv().LastFinishedTrack = getgenv().ActiveLock.Track
-            getgenv().ActiveLock.IsActive = false
-            getgenv().ActiveLock.Target = nil
-            getgenv().ActiveLock.Track = nil
-            if mode == "Chance" and vals.FreezeChar then getgenv().freezeCharacter(char, false) end
-            if hum then hum.AutoRotate = true end
-            return
-        end
-        local pos = thrp.Position
-        local aimPos = pos
-        local pred = vals.Prediction or 0
-        if pred > 0 and thum and thum.MoveDirection.Magnitude > 0 then
-            aimPos = pos + thum.MoveDirection.Unit * pred
-        end
-        local flat = Vector3.new(aimPos.X, hrp.Position.Y, aimPos.Z)
-        local cf = CFrame.lookAt(hrp.Position, flat)
-        local function applyChar()
-            if mode == "Chance" or (pos - hrp.Position).Magnitude < 6 then
-                hrp.CFrame = cf
-            else
-                hrp.CFrame = hrp.CFrame:Lerp(cf, 0.65)
-            end
-        end
-        applyChar()
-        if (getgenv().GlobalAimlockMode or "Character Lock") == "Char + Cam Lock" then
-            local cam = Workspace.CurrentCamera
-            if cam then
-                cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, aimPos), 0.75)
-            end
-        end
-    end)
-end
-
--- Silent Aim (Dussker style GetMousePosition)
-getgenv().DusskerSilentAim = false
+    if target then ChainsawAimAt(target, cfg.prediction, cfg.smoothness) end
+end)
+-- Jane Doe aim: when firing Jane abilities, snap to nearest survivor with lead
 pcall(function()
-    if not hookfunction or not getcallbackvalue then return end
-    local RF = ReplicatedStorage:WaitForChild("Modules"):WaitForChild("Network"):WaitForChild("Network"):WaitForChild("RemoteFunction")
-    local oldCB = getcallbackvalue(RF, "OnClientInvoke")
-    if type(oldCB) ~= "function" then return end
-    local hooked
-    hooked = hookfunction(oldCB, function(...)
-        local args = table.pack(...)
-        if args[1] == "GetMousePosition" and getgenv().DusskerSilentAim then
-            getgenv().updateFolders()
-            local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
-            local kf = getgenv().KillersFolder
-            if hrp and kf then
-                local best, bd = nil, math.huge
-                for _, child in ipairs(kf:GetChildren()) do
-                    local hr = child:FindFirstChild("HumanoidRootPart")
-                    local hum = child:FindFirstChildOfClass("Humanoid")
-                    if hr and hum and hum.Health > 0 then
-                        local d = (hr.Position - hrp.Position).Magnitude
-                        if d < bd then bd = d; best = child end
-                    end
+    if not hookmetamethod then return end
+    local old
+    old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+        local method = getnamecallmethod()
+        local args = {...}
+        if method == "FireServer" and args[1] == "UseActorAbility" then
+            local cfg = _G.ChainsawAutoAim
+            if cfg and cfg.janeDoe then
+                local ability = args[2]
+                local name = nil
+                if type(ability) == "table" then
+                    -- try buffer/string
+                    name = tostring(ability[1] or ability)
+                else
+                    name = tostring(ability)
                 end
-                if best then
-                    local pos = best.HumanoidRootPart.Position
-                    local hum = best:FindFirstChildOfClass("Humanoid")
-                    if hum and hum.MoveDirection.Magnitude > 0.05 then
-                        pos = pos + hum.MoveDirection * 0.5
+                local lname = string.lower(name or "")
+                if string.find(lname, "jane", 1, true) or string.find(lname, "axe", 1, true) or string.find(lname, "trap", 1, true) then
+                    local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+                    if hrp then
+                        local t = ChainsawPickTarget(ChainsawAimGetSurvivors(), hrp.Position, cfg.range or 80)
+                        if t then ChainsawAimAt(t, cfg.prediction or 0.5, 1) end
                     end
-                    return pos
                 end
             end
         end
-        return hooked(table.unpack(args, 1, args.n))
-    end)
+        return old(self, ...)
+    end))
 end)
 
--- HDT
-_G.ChainsawHDT = { enabled = false, duration = 0.35, busy = false }
 
 local Window = Library:CreateWindow({
     Title = "Chainsaw Hub",
@@ -1764,6 +1527,10 @@ local function createSpatialOverlapBox(creatorChar, size, onHitDetected)
     end)
 end
 
+
+_G.AutoBlockConnections = {}
+
+-- Chainsaw Hub sound_blockstart IDs
 local sound_blockstart = {
     ["rbxassetid://12222208"] = true, ["rbxassetid://12222216"] = true, ["rbxassetid://18511965048"] = true, ["rbxassetid://18568553101"] = true, ["rbxassetid://70626755789950"] = true,
     ["rbxassetid://70739368096233"] = true, ["rbxassetid://71805956520207"] = true, ["rbxassetid://72085713525541"] = true, ["rbxassetid://73662192846371"] = true, ["rbxassetid://74809026448465"] = true,
@@ -1789,7 +1556,6 @@ local sound_blockstart = {
     ["rbxassetid://135256560060972"] = true, ["rbxassetid://135319730390518"] = true, ["rbxassetid://136323728355613"] = true, ["rbxassetid://137809737339569"] = true, ["rbxassetid://138047522440301"] = true,
     ["rbxassetid://139996647355899"] = true, ["rbxassetid://140242176732868"] = true,
 }
-
 local BLOCK_SOUND_NUM = {}
 for key in pairs(sound_blockstart) do
     local id = tostring(key):match("%d+")
@@ -1800,7 +1566,9 @@ local function abIsBlockSound(sound)
     if not sound or not sound:IsA("Sound") then return false end
     local sid = tostring(sound.SoundId)
     local num = sid:match("%d+")
-    return sound_blockstart[sid] or (num and BLOCK_SOUND_NUM[num]) or (num and sound_blockstart["rbxassetid://" .. num])
+    return sound_blockstart[sid]
+        or (num and BLOCK_SOUND_NUM[num])
+        or (num and sound_blockstart["rbxassetid://" .. num])
 end
 local function abGetKillerFromSound(sound)
     local kf = Workspace:FindFirstChild("Players") and Workspace.Players:FindFirstChild("Killers")
@@ -1816,9 +1584,17 @@ local function abTriggerFromKiller(killer)
     if not _G.AutoBlockEnabled or not killer or not killer:IsA("Model") then return end
     if isBoxDetecting then return end
     local baseSize = _G.BaseHitboxSize * _G.HitboxScale
-    createSpatialOverlapBox(killer, Vector3.new(baseSize.X, baseSize.Y, baseSize.Z), function()
-        if _G.BlockDelay and _G.BlockDelay > 0 then task.delay(_G.BlockDelay, fireBlockRemote) else fireBlockRemote() end
-    end)
+    createSpatialOverlapBox(
+        killer,
+        Vector3.new(baseSize.X, baseSize.Y, baseSize.Z),
+        function()
+            if _G.BlockDelay and _G.BlockDelay > 0 then
+                task.delay(_G.BlockDelay, fireBlockRemote)
+            else
+                fireBlockRemote()
+            end
+        end
+    )
 end
 local function abArmSound(sound)
     if not sound:IsA("Sound") or abArmedSounds[sound] then return end
@@ -1829,12 +1605,20 @@ local function abArmSound(sound)
         local killer = abGetKillerFromSound(sound)
         if killer then abTriggerFromKiller(killer) end
     end
-    sound:GetPropertyChangedSignal("IsPlaying"):Connect(function() if sound.IsPlaying then onPlay() end end)
+    sound:GetPropertyChangedSignal("IsPlaying"):Connect(function()
+        if sound.IsPlaying then onPlay() end
+    end)
     sound.Played:Connect(onPlay)
     if sound.IsPlaying then onPlay() end
 end
-Workspace.DescendantAdded:Connect(function(d) if d:IsA("Sound") then task.spawn(abArmSound, d) end end)
-task.spawn(function() for _, d in ipairs(Workspace:GetDescendants()) do if d:IsA("Sound") then abArmSound(d) end end end)
+Workspace.DescendantAdded:Connect(function(d)
+    if d:IsA("Sound") then task.spawn(abArmSound, d) end
+end)
+task.spawn(function()
+    for _, d in ipairs(Workspace:GetDescendants()) do
+        if d:IsA("Sound") then abArmSound(d) end
+    end
+end)
 
 
 local lastAbilityLastUsed = nil
@@ -1881,58 +1665,7 @@ RunService.Heartbeat:Connect(function()
     end
 end)
 
-local 
--- HDT wrap fireBlockRemote
-do
-    local _fb = fireBlockRemote
-    fireBlockRemote = function()
-        _fb()
-        if not (_G.ChainsawHDT and _G.ChainsawHDT.enabled) or _G.ChainsawHDT.busy then return end
-        task.spawn(function()
-            local kf = Workspace:FindFirstChild("Players") and Workspace.Players:FindFirstChild("Killers")
-            local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
-            if not kf or not hrp then return end
-            local nearest, bd = nil, 40
-            for _, k in ipairs(kf:GetChildren()) do
-                if k:IsA("Model") then
-                    local kr = k:FindFirstChild("HumanoidRootPart")
-                    if kr then
-                        local d = (kr.Position - hrp.Position).Magnitude
-                        if d < bd then bd = d; nearest = k end
-                    end
-                end
-            end
-            if not nearest then return end
-            local char = LP.Character
-            local primary = char.PrimaryPart or hrp
-            local kr = nearest:FindFirstChild("HumanoidRootPart")
-            if not kr then return end
-            _G.ChainsawHDT.busy = true
-            local anchor = Instance.new("Part")
-            anchor.Size = Vector3.new(2,2,2)
-            anchor.Transparency = 1
-            anchor.CanCollide = false
-            anchor.Anchored = true
-            anchor.CFrame = hrp.CFrame
-            anchor.Parent = char
-            char.PrimaryPart = anchor
-            local t0 = os.clock()
-            local dur = _G.ChainsawHDT.duration or 0.35
-            while os.clock() - t0 < dur and _G.ChainsawHDT.enabled do
-                local kroot = nearest:FindFirstChild("HumanoidRootPart")
-                if not kroot then break end
-                anchor.CFrame = CFrame.new((kroot.CFrame * CFrame.new(0,0,-3)).Position) * hrp.CFrame.Rotation
-                hrp.AssemblyLinearVelocity = Vector3.zero
-                RunService.PreRender:Wait()
-            end
-            if anchor.Parent then anchor:Destroy() end
-            if char.Parent then char.PrimaryPart = primary end
-            _G.ChainsawHDT.busy = false
-        end)
-    end
-end
-
-function EnableAutoBlock()
+local function EnableAutoBlock()
     lastAbilityLastUsed = nil
     lastAbilitiesUsed = nil
     blockLocked = false
@@ -2696,68 +2429,57 @@ Library.ToggleKeybind = Options.MenuKeybind
 
 pcall(function()
     local aimTab = Tabs["Aimbot"] or Tabs.Aimbot
-    if aimTab then
-        local gen = aimTab:AddLeftGroupbox("Guesting Auto Aim", "crosshair")
-        gen:AddToggle("GlobalAimbotToggle", { Text = "Enable Auto Aim", Default = false, Callback = function(v)
-            getgenv().GlobalAimbotToggle = v; getgenv().applySelection()
-        end })
-        gen:AddDropdown("SelectedAimbots", {
-            Text = "Aimbots", Values = { "Guest1337", "Shedlekey", "TwoTime", "Chance", "Pizza", "JaneDoe" },
-            Multi = true, Default = {}, Callback = function(v)
-                local list = {}
-                if type(v) == "table" then
-                    for k, val in pairs(v) do
-                        if val == true then list[#list+1] = tostring(k)
-                        elseif type(val) == "string" then list[#list+1] = val end
-                    end
-                    if #list == 0 then for _, n in ipairs(v) do if type(n)=="string" then list[#list+1]=n end end end
-                end
-                getgenv().SelectedAimbots = list; getgenv().applySelection()
-            end
-        })
-        gen:AddDropdown("AimlockMode", {
-            Text = "Lock Mode", Values = { "Character Lock", "Char + Cam Lock" }, Default = "Character Lock",
-            Callback = function(v) getgenv().GlobalAimlockMode = type(v)=="table" and v[1] or v end
-        })
-        local sil = aimTab:AddLeftGroupbox("Silent Aim", "eye-off")
-        sil:AddToggle("DusskerSilent", { Text = "Dussker Silent Aim", Default = false, Callback = function(v)
-            getgenv().DusskerSilentAim = v
-        end })
-        local per = aimTab:AddRightGroupbox("Jane / Chance / Guest", "user")
-        per:AddSlider("JaneLockDur", { Text = "Jane Lock Duration", Default = 1.1, Min = 0.1, Max = 2.5, Rounding = 2,
-            Callback = function(v) getgenv().AimbotValues.JaneDoe.LockDuration = v end })
-        per:AddSlider("JanePred", { Text = "Jane Prediction", Default = 0, Min = 0, Max = 5, Rounding = 2,
-            Callback = function(v) getgenv().AimbotValues.JaneDoe.Prediction = v end })
-        per:AddSlider("ChanceLockDur", { Text = "Chance Lock Duration", Default = 1.5, Min = 0.1, Max = 2.5, Rounding = 2,
-            Callback = function(v) getgenv().AimbotValues.Chance.LockDuration = v end })
-        per:AddSlider("ChancePred", { Text = "Chance Prediction", Default = 3, Min = 0, Max = 8, Rounding = 2,
-            Callback = function(v) getgenv().AimbotValues.Chance.Prediction = v end })
-        per:AddToggle("ChanceFreeze", { Text = "Chance Freeze on Aim", Default = false,
-            Callback = function(v) getgenv().AimbotValues.Chance.FreezeChar = v end })
-        per:AddSlider("GuestLock", { Text = "Guest Lock Duration", Default = 1.3, Min = 0.1, Max = 2.5, Rounding = 2,
-            Callback = function(v) getgenv().AimbotValues.Guest1337.LockDuration = v end })
-        per:AddSlider("GuestPred", { Text = "Guest Prediction", Default = 0, Min = 0, Max = 5, Rounding = 2,
-            Callback = function(v) getgenv().AimbotValues.Guest1337.Prediction = v end })
-    end
-    local blockTab = Tabs["Block"] or Tabs.Block
-    if blockTab then
-        local hdt = blockTab:AddLeftGroupbox("HDT", "zap")
-        hdt:AddToggle("HDTEnable", { Text = "HDT (pull to killer on block)", Default = false,
-            Callback = function(v) _G.ChainsawHDT.enabled = v end })
-        hdt:AddSlider("HDTDuration", { Text = "HDT Duration", Default = 0.35, Min = 0.1, Max = 1.2, Rounding = 2,
-            Callback = function(v) _G.ChainsawHDT.duration = v end })
-    end
+    if not aimTab then return end
+    local g = aimTab:AddLeftGroupbox("Chainsaw Auto Aim", "crosshair")
+    g:AddToggle("ChainsawAutoAimToggle", {
+        Text = "Guesting Auto Aim",
+        Default = false,
+        Callback = function(v)
+            _G.ChainsawAutoAim.enabled = v
+        end,
+    })
+    g:AddToggle("ChainsawJaneDoeToggle", {
+        Text = "Jane Doe Aim",
+        Default = false,
+        Callback = function(v)
+            _G.ChainsawAutoAim.janeDoe = v
+        end,
+    })
+    g:AddSlider("ChainsawAimPred", {
+        Text = "Prediction",
+        Default = 0.45,
+        Min = 0,
+        Max = 2,
+        Rounding = 2,
+        Callback = function(v) _G.ChainsawAutoAim.prediction = v end,
+    })
+    g:AddSlider("ChainsawAimRange", {
+        Text = "Range",
+        Default = 80,
+        Min = 10,
+        Max = 200,
+        Rounding = 0,
+        Callback = function(v) _G.ChainsawAutoAim.range = v end,
+    })
+    g:AddSlider("ChainsawAimSmooth", {
+        Text = "Smoothness",
+        Default = 0.35,
+        Min = 0.05,
+        Max = 1,
+        Rounding = 2,
+        Callback = function(v) _G.ChainsawAutoAim.smoothness = v end,
+    })
 end)
 
-if ThemeManager then ThemeManager:SetLibrary(Library) end
-if ThemeManager and ThemeManager.SetDefaultTheme then pcall(function() ThemeManager:SetDefaultTheme({ BackgroundColor = Color3.fromRGB(28, 28, 30), AccentColor = Color3.fromRGB(120, 120, 125), OutlineColor = Color3.fromRGB(55, 55, 60), FontColor = Color3.fromRGB(210, 210, 215), FontFace = Enum.Font.Jura }) end) end
-if SaveManager then SaveManager:SetLibrary(Library) end
-if SaveManager then SaveManager:IgnoreThemeSettings() end
-if SaveManager then SaveManager:SetIgnoreIndexes({ "MenuKeybind" }) end
-if ThemeManager then ThemeManager:SetFolder("ChainsawHub") end
-if SaveManager then SaveManager:SetFolder("ChainsawHub/Forsaken") end
-if SaveManager then pcall(function() SaveManager:SetSubFolder("specific-place") end) end
-if SaveManager and Tabs["UI Settings"] then pcall(function() SaveManager:BuildConfigSection(Tabs["UI Settings"]) end) end
-if ThemeManager and Tabs["UI Settings"] then pcall(function() ThemeManager:ApplyToTab(Tabs["UI Settings"]) end) end
-if SaveManager then pcall(function() SaveManager:LoadAutoloadConfig() end) end
+ThemeManager:SetLibrary(Library)
+ThemeManager:SetDefaultTheme({ BackgroundColor = Color3.fromRGB(28, 28, 30), AccentColor = Color3.fromRGB(120, 120, 125), OutlineColor = Color3.fromRGB(55, 55, 60), FontColor = Color3.fromRGB(210, 210, 215), FontFace = Enum.Font.Jura })
+SaveManager:SetLibrary(Library)
+SaveManager:IgnoreThemeSettings()
+SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
+ThemeManager:SetFolder("ChainsawHub")
+SaveManager:SetFolder("ChainsawHub/Forsaken")
+SaveManager:SetSubFolder("specific-place")
+SaveManager:BuildConfigSection(Tabs["UI Settings"])
+ThemeManager:ApplyToTab(Tabs["UI Settings"])
+SaveManager:LoadAutoloadConfig()
 Library:OnUnload(function() print("Unloaded!") end)
