@@ -201,6 +201,42 @@ local function applyBoxSize(l, w, h)
     end
 end
 
+
+-- Meowsaken-style facing / dot check
+local facingCheckEnabled = true
+local customFacingDot = 0.3
+local looseFacing = true
+
+local function isFacing(localRoot, targetRoot)
+    if not facingCheckEnabled then return true end
+    if not localRoot or not targetRoot then return false end
+
+    local dx = localRoot.Position.X - targetRoot.Position.X
+    local dy = localRoot.Position.Y - targetRoot.Position.Y
+    local dz = localRoot.Position.Z - targetRoot.Position.Z
+    local mag = math.sqrt(dx*dx + dy*dy + dz*dz)
+    if mag == 0 then return true end
+    local invMag = 1 / mag
+    local ux, uy, uz = dx * invMag, dy * invMag, dz * invMag
+
+    local lv = targetRoot.CFrame.LookVector
+    local lx, ly, lz = lv.X, lv.Y, lv.Z
+    if looseFacing then
+        -- flatten Y for more forgiving check (Meowsaken loose mode feel)
+        local flatMag = math.sqrt(lx*lx + lz*lz)
+        if flatMag > 1e-4 then
+            lx, ly, lz = lx / flatMag, 0, lz / flatMag
+        end
+        local flatU = math.sqrt(ux*ux + uz*uz)
+        if flatU > 1e-4 then
+            ux, uy, uz = ux / flatU, 0, uz / flatU
+        end
+    end
+
+    local dot = lx * ux + ly * uy + lz * uz
+    return dot > (customFacingDot or 0.3)
+end
+
 local autoBlockOn = false
 local _lastBlockFire = 0
 local BLOCK_COOLDOWN = 0.08
@@ -370,7 +406,9 @@ RunService.RenderStepped:Connect(function()
                 data.box.CFrame = hrp.CFrame * CFrame.new(0, 0, -frontDist)
             end
 
-            if autoBlockOn and myRoot and isPointInsideBox(myRoot.Position, data.box) then
+            local killerHrp = data.killer and data.killer:FindFirstChild("HumanoidRootPart")
+            local facingOk = (not facingCheckEnabled) or (myRoot and killerHrp and isFacing(myRoot, killerHrp))
+            if autoBlockOn and myRoot and isPointInsideBox(myRoot.Position, data.box) and facingOk then
                 data.box.Color = BOX_SUCCESS_COLOR
                 data.hit = true
                 if now - _lastBlockFire >= BLOCK_COOLDOWN then
@@ -404,10 +442,14 @@ RunService.Heartbeat:Connect(function()
                 or (animId and (animsToDetect[animId] or table.find(punchAnimIds, animId)))
 
             if detected then
-                local lastSpawn = _lastSpawnByKiller[killer] or 0
-                if now - lastSpawn >= 0.25 then
-                    _lastSpawnByKiller[killer] = now
-                    spawnDetectionBox(killer)
+                local myRoot2 = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+                local facingOk = (not facingCheckEnabled) or (myRoot2 and isFacing(myRoot2, hrp))
+                if facingOk then
+                    local lastSpawn = _lastSpawnByKiller[killer] or 0
+                    if now - lastSpawn >= 0.25 then
+                        _lastSpawnByKiller[killer] = now
+                        spawnDetectionBox(killer)
+                    end
                 end
             end
         end
@@ -872,8 +914,26 @@ local messageWhenAutoBlockOn, messageWhenAutoBlock = false, ""
 local ABGroup = Tabs.AutoBlock:AddGroupbox({ Side = "Left", Name = "Auto Block", IconName = "shield" })
 ABGroup:AddToggle("AutoBlock", { Text = "Auto Block", Default = false, Callback = function(v) autoBlockOn = v end })
 ABGroup:AddLabel("Detects ability name / animation ID → spawns box in front of killer")
-ABGroup:AddLabel("If YOU are inside the box → fires Block as fast as possible")
-ABGroup:AddLabel("No facing check • No range check • No wall check")
+ABGroup:AddLabel("Block only if YOU are inside the box AND killer faces you (Meowsaken dot)")
+ABGroup:AddToggle("FacingCheck", {
+    Text = "Facing / Dot Check (Meowsaken)",
+    Default = true,
+    Callback = function(v) facingCheckEnabled = v end
+})
+ABGroup:AddSlider("FacingDot", {
+    Text = "Facing Dot Threshold",
+    Default = 0.3,
+    Min = -1,
+    Max = 1,
+    Rounding = 0.05,
+    Callback = function(v) customFacingDot = tonumber(v) or 0.3 end
+})
+ABGroup:AddToggle("LooseFacing", {
+    Text = "Loose Facing (flatten Y)",
+    Default = true,
+    Callback = function(v) looseFacing = v end
+})
+ABGroup:AddLabel("Higher Dot = stricter facing (1 = must look straight at you)")
 
 local ABGroup2 = Tabs.AutoBlock:AddGroupbox({ Side = "Right", Name = "Misc", IconName = "shield-check" })
 ABGroup2:AddToggle("MsgWhenBlock", { Text = "Message When Blocking", Default = false, Callback = function(v) messageWhenAutoBlockOn = v end })
