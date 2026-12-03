@@ -155,77 +155,24 @@ RunService.RenderStepped:Connect(function()
 end)
 
 -- ============================================================
--- DETECTION BOX (obligatory, L/W/H editable only)
+-- SKIDSAKEN-STYLE DETECTION BOX + AUTO BLOCK
+-- Detect ability ID / name → spawn box in front of killer
+-- If local player is inside the box → fire block as fast as possible
+-- No facing check, no range check, no wall check
 -- ============================================================
 local boxLength = 5
 local boxWidth  = 5
 local boxHeight = 5
-local BOX_LIFETIME = 0.4
+local BOX_LIFETIME = 0.55
 local BOX_TRANSPARENCY = 0.55
 local BOX_COLOR = Color3.fromRGB(255, 80, 80)
+local BOX_SUCCESS_COLOR = Color3.fromRGB(60, 255, 110)
 local activeBoxes = {}
 
-local function spawnDetectionBox(killer)
-    if not killer or not killer.Parent then return end
-    local hrp = killer:FindFirstChild("HumanoidRootPart"); if not hrp then return end
-
-    for i = #activeBoxes, 1, -1 do
-        local data = activeBoxes[i]
-        if data.killer == killer then
-            if data.box and data.box.Parent then data.box:Destroy() end
-            table.remove(activeBoxes, i)
-        end
-    end
-
-    local size = Vector3.new(boxWidth, boxHeight, boxLength)
-    local frontDist = (hrp.Size.Z / 2) + (boxLength / 2)
-
-    local box = Instance.new("Part")
-    box.Name = "WiFiDetectionBox"
-    box.Anchored = true
-    box.CanCollide = false
-    box.CanQuery = false
-    box.CanTouch = false
-    box.Massless = true
-    box.Material = Enum.Material.ForceField
-    box.Color = BOX_COLOR
-    box.Transparency = BOX_TRANSPARENCY
-    box.Size = size
-    box.CFrame = hrp.CFrame * CFrame.new(0, 0, -frontDist)
-    box.Parent = workspace
-
-    table.insert(activeBoxes, { box = box, killer = killer, spawnTime = tick() })
-end
-
-RunService.RenderStepped:Connect(function()
-    local now = tick()
-    for i = #activeBoxes, 1, -1 do
-        local data = activeBoxes[i]
-        local dead = (not data.box or not data.box.Parent)
-            or (not data.killer or not data.killer.Parent)
-            or (now - data.spawnTime > BOX_LIFETIME)
-        if dead then
-            if data.box and data.box.Parent then data.box:Destroy() end
-            table.remove(activeBoxes, i)
-        else
-            local hrp = data.killer:FindFirstChild("HumanoidRootPart")
-            if hrp then
-                local size = Vector3.new(boxWidth, boxHeight, boxLength)
-                local frontDist = (hrp.Size.Z / 2) + (boxLength / 2)
-                data.box.Size = size
-                data.box.CFrame = hrp.CFrame * CFrame.new(0, 0, -frontDist)
-            end
-        end
-    end
-end)
-
--- ============================================================
--- AUTO BLOCK (no range, no facing, no wall check)
--- ============================================================
 local autoBlockOn = false
 local _lastBlockFire = 0
-local BLOCK_COOLDOWN = 0.15
-local _lastFireByKiller = setmetatable({}, {__mode="k"})
+local BLOCK_COOLDOWN = 0.08
+local _lastSpawnByKiller = setmetatable({}, {__mode="k"})
 
 local TARGET_ABILITIES = {
     ["SLASH"]=true, ["TAG"]=true, ["STAB"]=true,
@@ -291,7 +238,11 @@ local function hookKillerAnimator(killer)
     _hookedKillers[killer] = true
     animator.AnimationPlayed:Connect(function(track)
         if track and track.Animation then
-            _killerLastAnim[killer] = { id = track.Animation.AnimationId, name = track.Animation.Name, time = tick() }
+            _killerLastAnim[killer] = {
+                id   = track.Animation.AnimationId,
+                name = track.Animation.Name,
+                time = tick()
+            }
         end
     end)
 end
@@ -302,7 +253,9 @@ task.spawn(function()
         for _, k in ipairs(KillersFolder:GetChildren()) do hookKillerAnimator(k) end
     end
 end)
-KillersFolder.ChildAdded:Connect(function(k) task.spawn(function() hookKillerAnimator(k) end) end)
+KillersFolder.ChildAdded:Connect(function(k)
+    task.spawn(function() hookKillerAnimator(k) end)
+end)
 
 local cachedCooldown
 local function refreshUIRefs()
@@ -317,6 +270,92 @@ end
 refreshUIRefs()
 lp.CharacterAdded:Connect(function() task.wait(0.5); refreshUIRefs() end)
 
+local function spawnDetectionBox(killer)
+    if not killer or not killer.Parent then return end
+    local hrp = killer:FindFirstChild("HumanoidRootPart"); if not hrp then return end
+
+    for i = #activeBoxes, 1, -1 do
+        local data = activeBoxes[i]
+        if data.killer == killer then
+            if data.box and data.box.Parent then data.box:Destroy() end
+            table.remove(activeBoxes, i)
+        end
+    end
+
+    local size = Vector3.new(boxWidth, boxHeight, boxLength)
+    local frontDist = (hrp.Size.Z / 2) + (boxLength / 2)
+
+    local box = Instance.new("Part")
+    box.Name = "WiFiDetectionBox"
+    box.Anchored = true
+    box.CanCollide = false
+    box.CanQuery = false
+    box.CanTouch = false
+    box.Massless = true
+    box.Material = Enum.Material.ForceField
+    box.Color = BOX_COLOR
+    box.Transparency = BOX_TRANSPARENCY
+    box.Size = size
+    box.CFrame = hrp.CFrame * CFrame.new(0, 0, -frontDist)
+    box.Parent = workspace
+
+    table.insert(activeBoxes, {
+        box = box,
+        killer = killer,
+        spawnTime = tick(),
+        hit = false
+    })
+end
+
+local function isPointInsideBox(point, boxPart)
+    if not boxPart or not boxPart.Parent then return false end
+    local localPos = boxPart.CFrame:PointToObjectSpace(point)
+    local half = boxPart.Size * 0.5
+    return math.abs(localPos.X) <= half.X
+       and math.abs(localPos.Y) <= half.Y
+       and math.abs(localPos.Z) <= half.Z
+end
+
+RunService.RenderStepped:Connect(function()
+    local now = tick()
+    local myRoot = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+
+    for i = #activeBoxes, 1, -1 do
+        local data = activeBoxes[i]
+        local dead = (not data.box or not data.box.Parent)
+            or (not data.killer or not data.killer.Parent)
+            or (now - data.spawnTime > BOX_LIFETIME)
+
+        if dead then
+            if data.box and data.box.Parent then data.box:Destroy() end
+            table.remove(activeBoxes, i)
+        else
+            local hrp = data.killer:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                local size = Vector3.new(boxWidth, boxHeight, boxLength)
+                local frontDist = (hrp.Size.Z / 2) + (boxLength / 2)
+                data.box.Size = size
+                data.box.CFrame = hrp.CFrame * CFrame.new(0, 0, -frontDist)
+            end
+
+            if autoBlockOn and myRoot and isPointInsideBox(myRoot.Position, data.box) then
+                data.box.Color = BOX_SUCCESS_COLOR
+                data.hit = true
+                if now - _lastBlockFire >= BLOCK_COOLDOWN then
+                    if not (cachedCooldown and cachedCooldown.Text ~= "") then
+                        fireRemoteBlock()
+                        _lastBlockFire = now
+                    end
+                end
+            else
+                if not data.hit then
+                    data.box.Color = BOX_COLOR
+                end
+            end
+        end
+    end
+end)
+
 RunService.Heartbeat:Connect(function()
     if not autoBlockOn then return end
     local now = tick()
@@ -325,18 +364,18 @@ RunService.Heartbeat:Connect(function()
         if hrp then
             local ability = getKillerAbilityName(killer)
             local animInfo = _killerLastAnim[killer]
-            local animName = animInfo and (now - animInfo.time < 0.5) and animInfo.name or nil
-            if matchesAbilityFilter(ability) or matchesAbilityFilter(animName) then
-                local lastForKiller = _lastFireByKiller[killer] or 0
-                if now - lastForKiller >= 0.3 then
-                    _lastFireByKiller[killer] = now
+            local animName = animInfo and (now - animInfo.time < 0.55) and animInfo.name or nil
+            local animId   = animInfo and (now - animInfo.time < 0.55) and tostring(animInfo.id or ""):match("%d+") or nil
+
+            local detected = matchesAbilityFilter(ability)
+                or matchesAbilityFilter(animName)
+                or (animId and (animsToDetect[animId] or table.find(punchAnimIds, animId)))
+
+            if detected then
+                local lastSpawn = _lastSpawnByKiller[killer] or 0
+                if now - lastSpawn >= 0.25 then
+                    _lastSpawnByKiller[killer] = now
                     spawnDetectionBox(killer)
-                    if now - _lastBlockFire >= BLOCK_COOLDOWN then
-                        if not (cachedCooldown and cachedCooldown.Text ~= "") then
-                            fireRemoteBlock()
-                            _lastBlockFire = now
-                        end
-                    end
                 end
             end
         end
@@ -800,8 +839,9 @@ StamGroup:AddSlider("RegenDelay", { Text = "Regen Delay", Default = regenDelayVa
 local messageWhenAutoBlockOn, messageWhenAutoBlock = false, ""
 local ABGroup = Tabs.AutoBlock:AddGroupbox({ Side = "Left", Name = "Auto Block", IconName = "shield" })
 ABGroup:AddToggle("AutoBlock", { Text = "Auto Block", Default = false, Callback = function(v) autoBlockOn = v end })
-ABGroup:AddLabel("Detects: Slash, Tag, Stab, Carving Slash, Eviscerate, Lacerate, Perforating, Sacrificial Dagger")
-ABGroup:AddLabel("No range check. Box spawns automatically in front of killer.")
+ABGroup:AddLabel("Detects ability name / animation ID → spawns box in front of killer")
+ABGroup:AddLabel("If YOU are inside the box → fires Block as fast as possible")
+ABGroup:AddLabel("No facing check • No range check • No wall check")
 
 local ABGroup2 = Tabs.AutoBlock:AddGroupbox({ Side = "Right", Name = "Misc", IconName = "shield-check" })
 ABGroup2:AddToggle("MsgWhenBlock", { Text = "Message When Blocking", Default = false, Callback = function(v) messageWhenAutoBlockOn = v end })
@@ -831,7 +871,9 @@ local BoxGroup = Tabs.Box:AddGroupbox({ Side = "Left", Name = "Box Editing", Ico
 BoxGroup:AddSlider("BoxLength", { Text = "Length", Default = 5, Min = 1, Max = 20, Rounding = 0.5, Callback = function(v) boxLength = tonumber(v) or boxLength end })
 BoxGroup:AddSlider("BoxWidth",  { Text = "Width",  Default = 5, Min = 1, Max = 20, Rounding = 0.5, Callback = function(v) boxWidth  = tonumber(v) or boxWidth  end })
 BoxGroup:AddSlider("BoxHeight", { Text = "Height", Default = 5, Min = 1, Max = 20, Rounding = 0.5, Callback = function(v) boxHeight = tonumber(v) or boxHeight end })
-BoxGroup:AddLabel("Box is obligatory — spawns touching the front face of the killer automatically when an M1 is detected.")
+BoxGroup:AddLabel("Box spawns in front of killer when ability/anim is detected.")
+BoxGroup:AddLabel("Only blocks when your character is inside the box.")
+BoxGroup:AddLabel("Length = depth in front of killer | Width / Height = size")
 
 -- TECH
 local TechGroup = Tabs.Tech:AddGroupbox({ Side = "Left", Name = "Techs", IconName = "cpu" })
