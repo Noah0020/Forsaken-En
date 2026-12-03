@@ -1,7 +1,8 @@
 local Players = game:GetService("Players")
 local LP = Players.LocalPlayer
 local MarketplaceService = game:GetService("MarketplaceService")
-local gameName = MarketplaceService:GetProductInfo(game.PlaceId).Name
+local gameName = "Forsaken"
+pcall(function() gameName = MarketplaceService:GetProductInfo(game.PlaceId).Name end)
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
@@ -147,6 +148,272 @@ pcall(function()
 end)
 
 
+-- ================================================================
+-- GUESTING HUB AIMBOT SYSTEM (Ported from Guesting Hub Wind UI -> Obsidian UI)
+-- Animation-based aim that fires when specific attack animations play.
+-- ================================================================
+getgenv().GH_AimbotValues = getgenv().GH_AimbotValues or {
+    Guest1337 = { Enabled = false, Distance = 50, LockDuration = 1.3, Prediction = 0 },
+    Shedlekey = { Enabled = false, Distance = 29, LockDuration = 1.2, Prediction = 0 },
+    TwoTime   = { Enabled = false, Distance = 29, LockDuration = 0.9, Prediction = 0 },
+    Chance    = { Enabled = false, LockDuration = 1.5, Prediction = 3,  FreezeChar = false },
+    Pizza     = { Enabled = false, Distance = 50, LockDuration = 1.2, Prediction = 0, TargetMode = "Nearest One" },
+    JaneDoe   = { Enabled = false, Distance = 50, LockDuration = 1.1, Prediction = 0 },
+}
+getgenv().GH_AnimationData = {
+    Guest1337 = {},
+    Shedlekey = {},
+    TwoTime   = { ["100725497418533"] = true },
+    Chance    = {},
+    Pizza     = { ["114155003741146"] = true },
+    JaneDoe   = {},
+}
+getgenv().GH_GlobalAimlockMode  = "Character Lock"
+getgenv().GH_GlobalAimbotToggle = false
+getgenv().GH_SelectedAimbots    = {}
+getgenv().GH_ActiveAnimLookup   = {}
+getgenv().GH_LastFinishedTrack  = nil
+getgenv().GH_ActiveLock = { IsActive = false, Target = nil, StartTime = 0, Mode = "", Track = nil }
+getgenv().GH_OriginalWalkSpeed  = nil
+
+local GH_StunnedModule = nil
+pcall(function()
+    GH_StunnedModule = require(ReplicatedStorage.Modules.Schematics.StatusEffects.Stunned)
+end)
+
+local function GH_UpdateFolders()
+    local pf = Workspace:FindFirstChild("Players")
+    if pf then return pf:FindFirstChild("Killers"), pf:FindFirstChild("Survivors") end
+    return nil, nil
+end
+
+local function GH_GetNearestKiller(maxDist)
+    local kf = GH_UpdateFolders()
+    local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp or not kf then return nil end
+    local best, bd = nil, maxDist
+    for _, child in ipairs(kf:GetChildren()) do
+        local hrp2 = child:FindFirstChild("HumanoidRootPart")
+        local hum  = child:FindFirstChildOfClass("Humanoid")
+        if hrp2 and hum and hum.Health > 0 then
+            local d = (hrp2.Position - hrp.Position).Magnitude
+            if d <= bd then bd = d; best = child end
+        end
+    end
+    return best
+end
+
+local function GH_GetNearestSurvivor(maxDist, mode)
+    local _, sf = GH_UpdateFolders()
+    local char = LP.Character
+    local hrp  = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp or not sf then return nil end
+    local huge, best = mode == "Lowest HP" and math.huge or maxDist, nil
+    for _, child in ipairs(sf:GetChildren()) do
+        if child ~= char then
+            local hrp2 = child:FindFirstChild("HumanoidRootPart")
+            local hum  = child:FindFirstChildOfClass("Humanoid")
+            if hrp2 and hum and hum.Health > 0 then
+                local d = (hrp2.Position - hrp.Position).Magnitude
+                if d <= maxDist then
+                    if mode == "Lowest HP" then
+                        if hum.Health < huge then huge = hum.Health; best = child end
+                    elseif d <= huge then
+                        huge = d; best = child
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function GH_RebuildAnimLookup()
+    local t = {}
+    for k, v in pairs(getgenv().GH_AnimationData) do
+        if getgenv().GH_AimbotValues[k] and getgenv().GH_AimbotValues[k].Enabled then
+            for animId in pairs(v) do t[animId] = k end
+        end
+    end
+    getgenv().GH_ActiveAnimLookup = t
+end
+
+local function GH_ApplySelection()
+    for _, v in pairs(getgenv().GH_AimbotValues) do v.Enabled = false end
+    if getgenv().GH_GlobalAimbotToggle then
+        for _, s in ipairs(getgenv().GH_SelectedAimbots) do
+            if getgenv().GH_AimbotValues[s] then getgenv().GH_AimbotValues[s].Enabled = true end
+        end
+    end
+    GH_RebuildAnimLookup()
+end
+
+local function GH_CheckAnimations()
+    local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+    if not hum or next(getgenv().GH_ActiveAnimLookup) == nil then return nil, nil end
+    for _, track in ipairs(hum:GetPlayingAnimationTracks()) do
+        if track ~= getgenv().GH_LastFinishedTrack and track.IsPlaying then
+            local match = tostring(track.Animation.AnimationId):match("%d+")
+            local mode  = getgenv().GH_ActiveAnimLookup[match]
+            if mode then return mode, track end
+        end
+    end
+    return nil, nil
+end
+
+local function GH_FreezeCharacter(char, state)
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    if state then
+        getgenv().GH_OriginalWalkSpeed = getgenv().GH_OriginalWalkSpeed or hum.WalkSpeed
+        hum.WalkSpeed = 0
+    elseif getgenv().GH_OriginalWalkSpeed then
+        hum.WalkSpeed = getgenv().GH_OriginalWalkSpeed
+        getgenv().GH_OriginalWalkSpeed = nil
+    else
+        hum.WalkSpeed = 16
+    end
+end
+
+local function GH_ApplyStun(dur)
+    local char = LP.Character
+    if not char or not GH_StunnedModule then return end
+    local tbl = {
+        Player = LP, Character = char,
+        Data = { Duration = dur, StunDuration = dur, Level = 1 },
+        Behavior = { OnStunned = function() end, OnStunnedEnd = function() end },
+    }
+    pcall(function() GH_StunnedModule.Applied(tbl) end)
+    task.wait(dur)
+    pcall(function() GH_StunnedModule.Removed(tbl) end)
+end
+
+-- Collect animation IDs from character skin configs
+pcall(function()
+    local function tryAddAnim(key, animVal)
+        if animVal then
+            local match = tostring(animVal):match("%d+")
+            if match then getgenv().GH_AnimationData[key][match] = true end
+        end
+    end
+    for _, baseFolder in ipairs({
+        ReplicatedStorage:FindFirstChild("Assets") and ReplicatedStorage.Assets:FindFirstChild("Survivors"),
+        ReplicatedStorage:FindFirstChild("Assets")
+            and ReplicatedStorage.Assets:FindFirstChild("Skins")
+            and ReplicatedStorage.Assets.Skins:FindFirstChild("Survivors"),
+    }) do
+        if baseFolder then
+            for _, desc in ipairs(baseFolder:GetDescendants()) do
+                if desc:IsA("ModuleScript") and desc.Name == "Config" then
+                    local ok, cfg = pcall(require, desc)
+                    if ok and cfg and type(cfg.Animations) == "table" then
+                        local a = cfg.Animations
+                        tryAddAnim("Guest1337", a.Punch)
+                        tryAddAnim("Guest1337", a.ParryPunch)
+                        tryAddAnim("Shedlekey", a.Slash)
+                        tryAddAnim("JaneDoe",   a.Axe)
+                        tryAddAnim("Chance",    a.AimGun)
+                    end
+                end
+            end
+        end
+    end
+end)
+
+-- Main Guesting Hub Aimbot loop
+local GH_frameN, GH_cachedMode, GH_cachedTrack = 0, nil, nil
+RunService.RenderStepped:Connect(function()
+    if getgenv().GH_LastFinishedTrack and not getgenv().GH_LastFinishedTrack.IsPlaying then
+        getgenv().GH_LastFinishedTrack = nil
+    end
+    if next(getgenv().GH_ActiveAnimLookup) == nil and not getgenv().GH_ActiveLock.IsActive then return end
+
+    local char = LP.Character
+    local hrp  = char and char:FindFirstChild("HumanoidRootPart")
+    local hum  = char and char:FindFirstChildOfClass("Humanoid")
+    if not hrp then return end
+
+    if not getgenv().GH_ActiveLock.IsActive then
+        if hum and not hum.AutoRotate then hum.AutoRotate = true end
+        GH_frameN += 1
+        if GH_frameN >= 3 then
+            GH_frameN = 0
+            GH_cachedMode, GH_cachedTrack = GH_CheckAnimations()
+        end
+        local mode, track = GH_cachedMode, GH_cachedTrack
+        if mode and track then
+            local vals   = getgenv().GH_AimbotValues[mode]
+            local target
+            if mode == "Pizza" then
+                target = GH_GetNearestSurvivor(vals.Distance, vals.TargetMode or "Nearest One")
+            elseif mode == "Chance" then
+                target = GH_GetNearestKiller(9999)
+            else
+                target = GH_GetNearestKiller((mode == "Guest1337" or mode == "JaneDoe") and 9999 or vals.Distance)
+            end
+            if target then
+                getgenv().GH_ActiveLock.IsActive  = true
+                getgenv().GH_ActiveLock.Target    = target
+                getgenv().GH_ActiveLock.StartTime = tick()
+                getgenv().GH_ActiveLock.Mode      = mode
+                getgenv().GH_ActiveLock.Track     = track
+                GH_cachedMode, GH_cachedTrack     = nil, nil
+                if hum then hum.AutoRotate = false end
+                if mode == "Chance" and vals.FreezeChar then
+                    GH_FreezeCharacter(char, true)
+                    task.spawn(function() GH_ApplyStun(vals.LockDuration) end)
+                end
+            end
+        end
+        return
+    end
+
+    local mode    = getgenv().GH_ActiveLock.Mode
+    local vals    = getgenv().GH_AimbotValues[mode]
+    local elapsed = tick() - getgenv().GH_ActiveLock.StartTime
+    local tgtHRP  = getgenv().GH_ActiveLock.Target and getgenv().GH_ActiveLock.Target:FindFirstChild("HumanoidRootPart")
+    local tgtHum  = getgenv().GH_ActiveLock.Target and getgenv().GH_ActiveLock.Target:FindFirstChildOfClass("Humanoid")
+
+    if elapsed > vals.LockDuration or not tgtHRP or (tgtHum and tgtHum.Health <= 0) then
+        getgenv().GH_LastFinishedTrack     = getgenv().GH_ActiveLock.Track
+        getgenv().GH_ActiveLock.IsActive   = false
+        getgenv().GH_ActiveLock.Target     = nil
+        getgenv().GH_ActiveLock.Track      = nil
+        if mode == "Chance" and vals.FreezeChar then GH_FreezeCharacter(char, false) end
+        if hum then hum.AutoRotate = true end
+        return
+    end
+
+    local pos    = tgtHRP.Position
+    local aimPos = pos
+    local pred   = vals.Prediction or 0
+    if pred > 0 and tgtHum and tgtHum.MoveDirection.Magnitude > 0 then
+        aimPos = pos + tgtHum.MoveDirection.Unit * pred
+    end
+
+    local aimMode  = getgenv().GH_GlobalAimlockMode or "Character Lock"
+    local lookPos  = Vector3.new(aimPos.X, hrp.Position.Y, aimPos.Z)
+    local targetCF = CFrame.lookAt(hrp.Position, lookPos)
+
+    local function doCharLock()
+        if mode == "Chance" or (pos - hrp.Position).Magnitude < 6 then
+            hrp.CFrame = targetCF
+        else
+            hrp.CFrame = hrp.CFrame:Lerp(targetCF, 0.65)
+        end
+    end
+
+    if aimMode == "Char + Cam Lock" then
+        doCharLock()
+        local cam = Workspace.CurrentCamera
+        cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, aimPos), 0.75)
+    elseif aimMode == "Character Lock" then
+        doCharLock()
+    end
+end)
+-- ================================================================
+
+
 local Window = Library:CreateWindow({
     Title = "Chainsaw Hub",
     Footer = LP.Name .. " | " .. gameName,
@@ -160,6 +427,7 @@ local Tabs = {
     ["Generator"] = Window:AddTab("Generator", "zap"),
     ["Player"] = Window:AddTab("Player", "user"),
     ["Aimbot"] = Window:AddTab("Aimbot", "crosshair"),
+    ["Silent Aim"] = Window:AddTab("Silent Aim", "shield"),
     ["Block"] = Window:AddTab("Block", "shield"),
     ["Stab"] = Window:AddTab("Stab", "sword"),
     ["Sk8"] = Window:AddTab("Sk8", "zap"),
@@ -1665,7 +1933,58 @@ RunService.Heartbeat:Connect(function()
     end
 end)
 
-local function EnableAutoBlock()
+local 
+-- HDT (pull toward killer on successful block)
+_G.ChainsawHDT = _G.ChainsawHDT or { enabled = false, duration = 0.35, busy = false }
+do
+    local _rawFireBlock = fireBlockRemote
+    fireBlockRemote = function()
+        _rawFireBlock()
+        local cfg = _G.ChainsawHDT
+        if not cfg or not cfg.enabled or cfg.busy then return end
+        task.spawn(function()
+            local kf = Workspace:FindFirstChild("Players") and Workspace.Players:FindFirstChild("Killers")
+            local char = LP.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if not kf or not hrp then return end
+            local nearest, bd = nil, 40
+            for _, k in ipairs(kf:GetChildren()) do
+                if k:IsA("Model") then
+                    local kr = k:FindFirstChild("HumanoidRootPart")
+                    if kr then
+                        local d = (kr.Position - hrp.Position).Magnitude
+                        if d < bd then bd = d; nearest = k end
+                    end
+                end
+            end
+            if not nearest then return end
+            local primary = char.PrimaryPart or hrp
+            cfg.busy = true
+            local anchor = Instance.new("Part")
+            anchor.Size = Vector3.new(2, 2, 2)
+            anchor.Transparency = 1
+            anchor.CanCollide = false
+            anchor.Anchored = true
+            anchor.CFrame = hrp.CFrame
+            anchor.Parent = char
+            char.PrimaryPart = anchor
+            local t0 = os.clock()
+            local dur = cfg.duration or 0.35
+            while os.clock() - t0 < dur and cfg.enabled do
+                local kroot = nearest:FindFirstChild("HumanoidRootPart")
+                if not kroot then break end
+                anchor.CFrame = CFrame.new((kroot.CFrame * CFrame.new(0, 0, -3)).Position) * hrp.CFrame.Rotation
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                RunService.PreRender:Wait()
+            end
+            if anchor.Parent then anchor:Destroy() end
+            if char.Parent then char.PrimaryPart = primary end
+            cfg.busy = false
+        end)
+    end
+end
+
+function EnableAutoBlock()
     lastAbilityLastUsed = nil
     lastAbilitiesUsed = nil
     blockLocked = false
@@ -2468,6 +2787,261 @@ pcall(function()
         Max = 1,
         Rounding = 2,
         Callback = function(v) _G.ChainsawAutoAim.smoothness = v end,
+    })
+end)
+
+-- ================================================================
+-- GUESTING HUB AIMBOT UI  (Obsidian UI groupboxes, Aimbot tab)
+-- ================================================================
+pcall(function()
+    local ghLeft  = Tabs["Aimbot"]:AddLeftGroupbox("Guesting Aimbot", "crosshair")
+    local ghRight = Tabs["Aimbot"]:AddRightGroupbox("GH Per-Character", "sliders")
+
+    ghLeft:AddToggle("GH_EnableAimbot", { Text = "Enable Guesting Aimbot", Default = false,
+        Callback = function(v)
+            getgenv().GH_GlobalAimbotToggle = v
+            GH_ApplySelection()
+        end
+    })
+
+    ghLeft:AddDropdown("GH_PickAimbots", {
+        Text = "Pick Aimbots",
+        Values = { "Guest1337", "Shedlekey", "TwoTime", "Chance", "Pizza", "JaneDoe" },
+        Default = {}, Multi = true,
+        Callback = function(selected)
+            getgenv().GH_SelectedAimbots = {}
+            for name, enabled in pairs(selected) do
+                if enabled then table.insert(getgenv().GH_SelectedAimbots, name) end
+            end
+            GH_ApplySelection()
+        end
+    })
+
+    ghLeft:AddDropdown("GH_AimlockMode", {
+        Text = "Aimlock Mode",
+        Values = { "Character Lock", "Char + Cam Lock" },
+        Default = "Character Lock",
+        Callback = function(v) getgenv().GH_GlobalAimlockMode = v end
+    })
+
+    ghLeft:AddSlider("GH_Distance", { Text = "Distance (all)", Default = 50, Min = 1, Max = 500, Rounding = 0,
+        Callback = function(v)
+            for _, vals in pairs(getgenv().GH_AimbotValues) do
+                if vals.Distance ~= nil then vals.Distance = v end
+            end
+        end
+    })
+
+    -- Per-character settings on the right
+    ghRight:AddSlider("GH_G1337_Duration", { Text = "Guest1337 Lock Duration", Default = 1.3, Min = 0.1, Max = 2.5, Rounding = 2,
+        Callback = function(v) getgenv().GH_AimbotValues.Guest1337.LockDuration = v end
+    })
+    ghRight:AddSlider("GH_G1337_Pred", { Text = "Guest1337 Prediction", Default = 0, Min = 0, Max = 5, Rounding = 2,
+        Callback = function(v) getgenv().GH_AimbotValues.Guest1337.Prediction = v end
+    })
+    ghRight:AddSlider("GH_Shed_Duration", { Text = "Shedlekey Lock Duration", Default = 1.2, Min = 0.1, Max = 2.5, Rounding = 2,
+        Callback = function(v) getgenv().GH_AimbotValues.Shedlekey.LockDuration = v end
+    })
+    ghRight:AddSlider("GH_TwoTime_Duration", { Text = "TwoTime Lock Duration", Default = 0.9, Min = 0.1, Max = 2.5, Rounding = 2,
+        Callback = function(v) getgenv().GH_AimbotValues.TwoTime.LockDuration = v end
+    })
+    ghRight:AddSlider("GH_Chance_Duration", { Text = "Chance Lock Duration", Default = 1.5, Min = 0.1, Max = 2.5, Rounding = 2,
+        Callback = function(v) getgenv().GH_AimbotValues.Chance.LockDuration = v end
+    })
+    ghRight:AddSlider("GH_Chance_Pred", { Text = "Chance Prediction", Default = 3, Min = 0, Max = 10, Rounding = 1,
+        Callback = function(v) getgenv().GH_AimbotValues.Chance.Prediction = v end
+    })
+    ghRight:AddToggle("GH_ChanceFreezeChar", { Text = "Chance: Stop Moving on Aim", Default = false,
+        Callback = function(v) getgenv().GH_AimbotValues.Chance.FreezeChar = v end
+    })
+    ghRight:AddSlider("GH_JaneDoe_Duration", { Text = "JaneDoe Lock Duration", Default = 1.1, Min = 0.1, Max = 2.5, Rounding = 2,
+        Callback = function(v) getgenv().GH_AimbotValues.JaneDoe.LockDuration = v end
+    })
+    ghRight:AddSlider("GH_Pizza_Duration", { Text = "Pizza/Eliot Lock Duration", Default = 1.2, Min = 0.1, Max = 2.5, Rounding = 2,
+        Callback = function(v) getgenv().GH_AimbotValues.Pizza.LockDuration = v end
+    })
+    ghRight:AddDropdown("GH_PizzaTargetMode", {
+        Text = "Pizza/Eliot Target Mode",
+        Values = { "Nearest One", "Lowest HP" }, Default = "Nearest One",
+        Callback = function(v) getgenv().GH_AimbotValues.Pizza.TargetMode = v end
+    })
+end)
+
+-- ================================================================
+-- SILENT AIM TAB  (Crystal Pinch + Dussker — ported from Guesting Hub)
+-- Uses hookfunction / getcallbackvalue — executor must support them.
+-- ================================================================
+do
+    local SA_JDGroup  = Tabs["Silent Aim"]:AddLeftGroupbox("Jane Doe Crystal Aim", "crosshair")
+    local SA_DussGroup = Tabs["Silent Aim"]:AddRightGroupbox("Dussker Aim", "crosshair")
+    local SA_InfoGroup = Tabs["Silent Aim"]:AddLeftGroupbox("Info", "info")
+
+    -- ---- Crystal Pinch Silent Aim --------------------------------
+    local GH_CrystalEnabled = false
+    local GH_CrystalHooked  = false
+    local GH_CrystalOrig    = nil
+    local GH_CrystalPred    = 2.5
+
+    local function GH_SetupCrystalHook()
+        if GH_CrystalHooked then return end
+        GH_CrystalHooked = true
+        pcall(function()
+            local n25 = -0.32175055439664219
+            GH_CrystalOrig = hookfunction(
+                getcallbackvalue(ReplicatedStorage.Modules.Network.Network.RemoteFunction, "OnClientInvoke"),
+                newcclosure(function(...)
+                    local args = { ... }
+                    if args[1] == "GetCameraCF" and GH_CrystalEnabled then
+                        local kf  = Workspace:FindFirstChild("Players") and Workspace.Players:FindFirstChild("Killers")
+                        local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+                        if hrp and kf then
+                            local best, bd = nil, math.huge
+                            for _, child in ipairs(kf:GetChildren()) do
+                                local hrp2 = child:FindFirstChild("HumanoidRootPart")
+                                local hum2 = child:FindFirstChildOfClass("Humanoid")
+                                if hrp2 and hum2 and hum2.Health > 0 then
+                                    local d = (hrp2.Position - hrp.Position).Magnitude
+                                    if d < bd then bd = d; best = child end
+                                end
+                            end
+                            if best then
+                                local hum2 = best.Humanoid
+                                local pos  = best.HumanoidRootPart.Position
+                                if hum2 and hum2.MoveDirection.Magnitude > 0.15 then
+                                    pos += hum2.MoveDirection * GH_CrystalPred
+                                end
+                                local cam    = Workspace.CurrentCamera
+                                local lookCF = CFrame.lookAt(Vector3.zero,
+                                    (pos - hrp.Position + Vector3.new(0, 1.5, 0)).Unit)
+                                if LP:GetAttribute("Device") == "Mobile" then
+                                    lookCF = lookCF * CFrame.Angles(n25, 0, 0)
+                                end
+                                return CFrame.new(cam.CFrame.Position) * lookCF.Rotation
+                            end
+                        end
+                    end
+                    return GH_CrystalOrig(...)
+                end)
+            )
+        end)
+    end
+
+    SA_JDGroup:AddToggle("SA_CrystalPinch", { Text = "Crystal Pinch Silent Aim", Default = false,
+        Callback = function(v)
+            GH_CrystalEnabled = v
+            if v then GH_SetupCrystalHook() end
+        end
+    })
+    SA_JDGroup:AddSlider("SA_CrystalPred", { Text = "Crystal Prediction", Default = 2.5, Min = 0, Max = 8, Rounding = 2,
+        Callback = function(v) GH_CrystalPred = v end
+    })
+    SA_JDGroup:AddLabel("Hooks GetCameraCF to aim crystal at nearest killer.")
+    SA_JDGroup:AddLabel("Works while playing as Jane Doe survivor.")
+
+    -- ---- Dussker Silent Aim -------------------------------------
+    local GH_DussEnabled = false
+    local GH_DussHooked  = false
+    local GH_DussOrig    = nil
+    local GH_DussPred    = 0.5
+    local GH_DussAnimIds = {
+        ["rbxassetid://121353303159875"] = true,
+        ["rbxassetid://107120030929069"] = true,
+        ["rbxassetid://118933622288262"] = true,
+        ["rbxassetid://77894750279891"]  = true,
+    }
+
+    local function GH_IsDusskerAnim()
+        local char = LP.Character
+        local hum  = char and char:FindFirstChildOfClass("Humanoid")
+        local anim = hum and hum:FindFirstChildOfClass("Animator")
+        if not anim then return false end
+        for _, track in ipairs(anim:GetPlayingAnimationTracks()) do
+            if track.Animation and GH_DussAnimIds[track.Animation.AnimationId] then
+                if track.TimePosition <= 1.7 then return true end
+            end
+        end
+        return false
+    end
+
+    local function GH_SetupDusskerHook()
+        if GH_DussHooked then return end
+        GH_DussHooked = true
+        pcall(function()
+            GH_DussOrig = hookfunction(
+                getcallbackvalue(ReplicatedStorage.Modules.Network.Network.RemoteFunction, "OnClientInvoke"),
+                newcclosure(function(...)
+                    local args = { ... }
+                    if args[1] == "GetMousePosition" and GH_DussEnabled and GH_IsDusskerAnim() then
+                        local kf  = Workspace:FindFirstChild("Players") and Workspace.Players:FindFirstChild("Killers")
+                        local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+                        if hrp and kf then
+                            local best, bd = nil, math.huge
+                            for _, child in ipairs(kf:GetChildren()) do
+                                local hrp2 = child:FindFirstChild("HumanoidRootPart")
+                                local hum2 = child:FindFirstChildOfClass("Humanoid")
+                                if hrp2 and hum2 and hum2.Health > 0 then
+                                    local d = (hrp2.Position - hrp.Position).Magnitude
+                                    if d < bd then bd = d; best = child end
+                                end
+                            end
+                            if best then
+                                local hum2 = best.Humanoid
+                                local pos  = best.HumanoidRootPart.Position
+                                if hum2 and hum2.MoveDirection.Magnitude > 0.05 then
+                                    pos += hum2.MoveDirection * GH_DussPred
+                                end
+                                return pos
+                            end
+                        end
+                    end
+                    return GH_DussOrig(...)
+                end)
+            )
+        end)
+    end
+
+    SA_DussGroup:AddToggle("SA_DusskerAim", { Text = "Dussker Silent Aim", Default = false,
+        Callback = function(v)
+            GH_DussEnabled = v
+            if v then GH_SetupDusskerHook() end
+        end
+    })
+    SA_DussGroup:AddSlider("SA_DussPred", { Text = "Dussker Prediction", Default = 0.5, Min = 0, Max = 5, Rounding = 2,
+        Callback = function(v) GH_DussPred = v end
+    })
+    SA_DussGroup:AddLabel("Hooks GetMousePosition during Dussker swing anims.")
+    SA_DussGroup:AddLabel("Works while playing as Dussker killer.")
+
+    -- ---- Info ---------------------------------------------------
+    SA_InfoGroup:AddLabel("Both hooks use hookfunction + getcallbackvalue.")
+    SA_InfoGroup:AddLabel("Enable the one you need; hooks chain if both on.")
+    SA_InfoGroup:AddLabel("Executor must support hookfunction to work.")
+end
+-- ================================================================
+
+
+
+pcall(function()
+    if not Tabs.Block then return end
+    local hdtBox = Tabs.Block:AddLeftGroupbox("HDT", "zap")
+    hdtBox:AddToggle("HDTEnable", {
+        Text = "HDT (pull to killer on block)",
+        Default = false,
+        Callback = function(v)
+            _G.ChainsawHDT = _G.ChainsawHDT or { enabled = false, duration = 0.35, busy = false }
+            _G.ChainsawHDT.enabled = v
+        end,
+    })
+    hdtBox:AddSlider("HDTDuration", {
+        Text = "HDT Duration",
+        Default = 0.35,
+        Min = 0.1,
+        Max = 1.2,
+        Rounding = 2,
+        Callback = function(v)
+            _G.ChainsawHDT = _G.ChainsawHDT or { enabled = false, duration = 0.35, busy = false }
+            _G.ChainsawHDT.duration = v
+        end,
     })
 end)
 
