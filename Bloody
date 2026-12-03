@@ -9,14 +9,127 @@ local Workspace = game:GetService("Workspace")
 local UserInputService = game:GetService("UserInputService")
 local Debris = game:GetService("Debris")
 local Lighting = game:GetService("Lighting")
-local repo = "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/"
-local Library = loadstring(game:HttpGet(repo .. "Library.lua"))()
-local ThemeManager = loadstring(game:HttpGet(repo .. "addons/ThemeManager.lua"))()
-local SaveManager = loadstring(game:HttpGet(repo .. "addons/SaveManager.lua"))()
-local Options = Library.Options
-local Toggles = Library.Toggles
-Library.ForceCheckbox = false
-Library.ShowToggleFrameInKeybinds = true
+print("[Chainsaw Hub] booting...")
+
+local function CH_HttpGet(url)
+    local tries = {
+        function() return game:HttpGet(url) end,
+        function() return game:HttpGetAsync(url) end,
+        function()
+            if syn and syn.request then
+                local r = syn.request({Url = url, Method = "GET"})
+                return r and (r.Body or r.body)
+            end
+        end,
+        function()
+            if request then
+                local r = request({Url = url, Method = "GET"})
+                return r and (r.Body or r.body)
+            end
+        end,
+        function()
+            if http_request then
+                local r = http_request({Url = url, Method = "GET"})
+                return r and (r.Body or r.body)
+            end
+        end,
+        function()
+            if http and http.request then
+                local r = http.request({Url = url, Method = "GET"})
+                return r and (r.Body or r.body)
+            end
+        end,
+    }
+    for _, fn in ipairs(tries) do
+        local ok, body = pcall(fn)
+        if ok and type(body) == "string" and #body > 80 then
+            return body
+        end
+    end
+    return nil
+end
+
+local CH_load = loadstring or load
+if not CH_load then
+    pcall(function()
+        CH_load = (getfenv and getfenv().loadstring) or (getfenv and getfenv().load)
+    end)
+end
+
+local function CH_LoadLib(url, label)
+    if not CH_load then
+        warn("[Chainsaw Hub] no loadstring/load available")
+        return nil
+    end
+    print("[Chainsaw Hub] fetching", label)
+    local body = CH_HttpGet(url)
+    if not body then
+        warn("[Chainsaw Hub] HTTP failed:", label)
+        return nil
+    end
+    local chunk, err = CH_load(body)
+    if not chunk then
+        warn("[Chainsaw Hub] compile failed:", label, tostring(err))
+        return nil
+    end
+    local ok, result = pcall(chunk)
+    if not ok then
+        warn("[Chainsaw Hub] run failed:", label, tostring(result))
+        return nil
+    end
+    print("[Chainsaw Hub] loaded", label)
+    return result
+end
+
+local Library, ThemeManager, SaveManager
+local obsSources = {
+    "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/",
+    "https://cdn.jsdelivr.net/gh/deividcomsono/Obsidian@main/",
+}
+for _, repo in ipairs(obsSources) do
+    if not Library then
+        Library = CH_LoadLib(repo .. "Library.lua", "Obsidian Library (" .. repo .. ")")
+    end
+    if Library and not ThemeManager then
+        ThemeManager = CH_LoadLib(repo .. "addons/ThemeManager.lua", "ThemeManager")
+    end
+    if Library and not SaveManager then
+        SaveManager = CH_LoadLib(repo .. "addons/SaveManager.lua", "SaveManager")
+    end
+    if Library then break end
+end
+
+if not Library then
+    Library = CH_LoadLib(
+        "https://raw.githubusercontent.com/violin-suzutsuki/LinoriaLib/main/Library.lua",
+        "Linoria Library"
+    )
+end
+
+if not Library then
+    local wind = CH_LoadLib(
+        "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
+        "WindUI"
+    )
+    if wind then
+        Library = wind
+        getgenv().ChainsawUsingWindUI = true
+        warn("[Chainsaw Hub] using WindUI fallback — some Obsidian-only UI calls may differ")
+    end
+end
+
+if not Library then
+    warn("[Chainsaw Hub] UI FAILED TO LOAD — enable HTTP / allow GitHub in your executor")
+    return
+end
+
+local Options = Library.Options or {}
+local Toggles = Library.Toggles or {}
+pcall(function()
+    Library.ForceCheckbox = false
+    Library.ShowToggleFrameInKeybinds = true
+end)
+print("[Chainsaw Hub] UI library ready")
 
 -- Chainsaw Hub: Guesting-style velocity cache for aim prediction
 local ChainsawVelCache = { frame = -1, data = {} }
@@ -414,13 +527,31 @@ end)
 -- ================================================================
 
 
-local Window = Library:CreateWindow({
-    Title = "Chainsaw Hub",
-    Footer = LP.Name .. " | " .. gameName,
-    NotifySide = "Right",
-    ShowCustomCursor = true,
-    Icon = "rbxassetid://111271260721038"
-})
+local Window
+do
+    local ok, win = pcall(function()
+        return Library:CreateWindow({
+            Title = "Chainsaw Hub",
+            Footer = (LP and LP.Name or "Player") .. " | " .. tostring(gameName),
+            NotifySide = "Right",
+            ShowCustomCursor = true,
+            Icon = "rbxassetid://111271260721038"
+        })
+    end)
+    if not ok or not win then
+        warn("[Chainsaw Hub] CreateWindow failed:", tostring(win))
+        -- try minimal window
+        ok, win = pcall(function()
+            return Library:CreateWindow({ Title = "Chainsaw Hub" })
+        end)
+    end
+    if not ok or not win then
+        warn("[Chainsaw Hub] UI window could not be created. Aborting.")
+        return
+    end
+    Window = win
+    print("[Chainsaw Hub] window created")
+end
 local Tabs = {
     ["Player Info"] = Window:AddTab("Player Info", "user"),
     ["ESP"] = Window:AddTab("ESP", "eye"),
@@ -3045,15 +3176,15 @@ pcall(function()
     })
 end)
 
-ThemeManager:SetLibrary(Library)
-ThemeManager:SetDefaultTheme({ BackgroundColor = Color3.fromRGB(28, 28, 30), AccentColor = Color3.fromRGB(120, 120, 125), OutlineColor = Color3.fromRGB(55, 55, 60), FontColor = Color3.fromRGB(210, 210, 215), FontFace = Enum.Font.Jura })
-SaveManager:SetLibrary(Library)
-SaveManager:IgnoreThemeSettings()
-SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
-ThemeManager:SetFolder("ChainsawHub")
-SaveManager:SetFolder("ChainsawHub/Forsaken")
-SaveManager:SetSubFolder("specific-place")
-SaveManager:BuildConfigSection(Tabs["UI Settings"])
-ThemeManager:ApplyToTab(Tabs["UI Settings"])
-SaveManager:LoadAutoloadConfig()
+if ThemeManager then pcall(function() ThemeManager:SetLibrary(Library) end) end
+if ThemeManager and ThemeManager.SetDefaultTheme then pcall(function() ThemeManager:SetDefaultTheme({ BackgroundColor = Color3.fromRGB(28, 28, 30), AccentColor = Color3.fromRGB(120, 120, 125), OutlineColor = Color3.fromRGB(55, 55, 60), FontColor = Color3.fromRGB(210, 210, 215), FontFace = Enum.Font.Jura }) end) end
+if SaveManager then pcall(function() SaveManager:SetLibrary(Library) end) end
+if SaveManager then pcall(function() SaveManager:IgnoreThemeSettings() end) end
+if SaveManager then pcall(function() SaveManager:SetIgnoreIndexes({ "MenuKeybind" }) end) end
+if ThemeManager then pcall(function() ThemeManager:SetFolder("ChainsawHub") end) end
+if SaveManager then pcall(function() SaveManager:SetFolder("ChainsawHub/Forsaken") end) end
+if SaveManager then pcall(function() SaveManager:SetSubFolder("specific-place") end) end
+if SaveManager then pcall(function() SaveManager:BuildConfigSection(Tabs["UI Settings"]) end) end
+if ThemeManager then pcall(function() ThemeManager:ApplyToTab(Tabs["UI Settings"]) end) end
+if SaveManager then pcall(function() SaveManager:LoadAutoloadConfig() end) end
 Library:OnUnload(function() print("Unloaded!") end)
