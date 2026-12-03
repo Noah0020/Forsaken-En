@@ -25,7 +25,6 @@ local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
 local TextChatService = game:GetService("TextChatService")
-local Debris = game:GetService("Debris")
 local lp = Players.LocalPlayer
 local PlayerGui = lp:WaitForChild("PlayerGui")
 
@@ -156,19 +155,20 @@ RunService.RenderStepped:Connect(function()
 end)
 
 -- ============================================================
--- BOX SYSTEM (obligatory, follows killer, no offset)
+-- DETECTION BOX (obligatory, L/W/H editable only)
 -- ============================================================
-local boxSize = 5
-local boxLifetime = 0.35
-local boxTransparency = 0.55
-local boxColor = Color3.fromRGB(255, 80, 80)
+local boxLength = 5
+local boxWidth  = 5
+local boxHeight = 5
+local BOX_LIFETIME = 0.4
+local BOX_TRANSPARENCY = 0.55
+local BOX_COLOR = Color3.fromRGB(255, 80, 80)
 local activeBoxes = {}
 
 local function spawnDetectionBox(killer)
     if not killer or not killer.Parent then return end
     local hrp = killer:FindFirstChild("HumanoidRootPart"); if not hrp then return end
 
-    -- Remove any existing box for this killer (refresh)
     for i = #activeBoxes, 1, -1 do
         local data = activeBoxes[i]
         if data.killer == killer then
@@ -176,6 +176,9 @@ local function spawnDetectionBox(killer)
             table.remove(activeBoxes, i)
         end
     end
+
+    local size = Vector3.new(boxWidth, boxHeight, boxLength)
+    local frontDist = (hrp.Size.Z / 2) + (boxLength / 2)
 
     local box = Instance.new("Part")
     box.Name = "WiFiDetectionBox"
@@ -185,12 +188,9 @@ local function spawnDetectionBox(killer)
     box.CanTouch = false
     box.Massless = true
     box.Material = Enum.Material.ForceField
-    box.Color = boxColor
-    box.Transparency = boxTransparency
-    box.Size = Vector3.new(boxSize, boxSize, boxSize)
-
-    -- Auto position in front of killer (no offset needed)
-    local frontDist = (hrp.Size.Z / 2) + (boxSize / 2)
+    box.Color = BOX_COLOR
+    box.Transparency = BOX_TRANSPARENCY
+    box.Size = size
     box.CFrame = hrp.CFrame * CFrame.new(0, 0, -frontDist)
     box.Parent = workspace
 
@@ -203,81 +203,24 @@ RunService.RenderStepped:Connect(function()
         local data = activeBoxes[i]
         local dead = (not data.box or not data.box.Parent)
             or (not data.killer or not data.killer.Parent)
-            or (now - data.spawnTime > boxLifetime)
+            or (now - data.spawnTime > BOX_LIFETIME)
         if dead then
             if data.box and data.box.Parent then data.box:Destroy() end
             table.remove(activeBoxes, i)
         else
             local hrp = data.killer:FindFirstChild("HumanoidRootPart")
             if hrp then
-                local frontDist = (hrp.Size.Z / 2) + (boxSize / 2)
+                local size = Vector3.new(boxWidth, boxHeight, boxLength)
+                local frontDist = (hrp.Size.Z / 2) + (boxLength / 2)
+                data.box.Size = size
                 data.box.CFrame = hrp.CFrame * CFrame.new(0, 0, -frontDist)
-                data.box.Size = Vector3.new(boxSize, boxSize, boxSize)
-                data.box.Transparency = boxTransparency
-                data.box.Color = boxColor
             end
         end
     end
 end)
 
 -- ============================================================
--- ZONE CIRCLE (around killer, optional)
--- ============================================================
-local detectionRange = 18
-local killerCirclesVisible = false
-local detectionCircles = {}
-
-local function addKillerCircle(killer)
-    if not killer:FindFirstChild("HumanoidRootPart") or detectionCircles[killer] then return end
-    local hrp = killer.HumanoidRootPart
-    local part = Instance.new("Part")
-    part.Name = "WiFiZoneCircle"
-    part.Shape = Enum.PartType.Cylinder
-    part.Anchored = true
-    part.CanCollide = false
-    part.CanQuery = false
-    part.CanTouch = false
-    part.Massless = true
-    part.Material = Enum.Material.ForceField
-    part.Color = Color3.fromRGB(0, 150, 255)
-    part.Transparency = 0.7
-    part.Size = Vector3.new(0.2, detectionRange * 2, detectionRange * 2)
-    part.CFrame = hrp.CFrame * CFrame.new(0, -hrp.Size.Y/2, 0) * CFrame.Angles(0, 0, math.rad(90))
-    part.Parent = workspace
-    detectionCircles[killer] = part
-end
-local function removeKillerCircle(killer)
-    local p = detectionCircles[killer]
-    if p then pcall(function() p:Destroy() end); detectionCircles[killer] = nil end
-end
-
-RunService.RenderStepped:Connect(function()
-    local myRoot = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
-    for killer, part in pairs(detectionCircles) do
-        if not killer.Parent or not killer:FindFirstChild("HumanoidRootPart") then
-            removeKillerCircle(killer)
-        else
-            local hrp = killer.HumanoidRootPart
-            part.Size = Vector3.new(0.2, detectionRange * 2, detectionRange * 2)
-            part.CFrame = hrp.CFrame * CFrame.new(0, -hrp.Size.Y/2, 0) * CFrame.Angles(0, 0, math.rad(90))
-            if myRoot then
-                local d = (hrp.Position - myRoot.Position).Magnitude
-                part.Color = (d <= detectionRange) and Color3.fromRGB(255, 150, 0) or Color3.fromRGB(0, 150, 255)
-            end
-        end
-    end
-end)
-
-KillersFolder.ChildAdded:Connect(function(k)
-    task.spawn(function()
-        k:WaitForChild("HumanoidRootPart", 5)
-        if killerCirclesVisible then addKillerCircle(k) end
-    end)
-end)
-KillersFolder.ChildRemoved:Connect(function(k) removeKillerCircle(k) end)
-
--- ============================================================
--- AUTO BLOCK (skidsaken inline, no range check)
+-- AUTO BLOCK (no range, no facing, no wall check)
 -- ============================================================
 local autoBlockOn = false
 local _lastBlockFire = 0
@@ -361,7 +304,6 @@ task.spawn(function()
 end)
 KillersFolder.ChildAdded:Connect(function(k) task.spawn(function() hookKillerAnimator(k) end) end)
 
--- UI refs
 local cachedCooldown
 local function refreshUIRefs()
     local pg = lp:FindFirstChild("PlayerGui") or PlayerGui
@@ -375,7 +317,6 @@ end
 refreshUIRefs()
 lp.CharacterAdded:Connect(function() task.wait(0.5); refreshUIRefs() end)
 
--- Detection loop (fires box + block on M1 detection, no range, no facing)
 RunService.Heartbeat:Connect(function()
     if not autoBlockOn then return end
     local now = tick()
@@ -389,11 +330,7 @@ RunService.Heartbeat:Connect(function()
                 local lastForKiller = _lastFireByKiller[killer] or 0
                 if now - lastForKiller >= 0.3 then
                     _lastFireByKiller[killer] = now
-
-                    -- OBLIGATORY visual box
                     spawnDetectionBox(killer)
-
-                    -- Fire block (respect overall cooldown)
                     if now - _lastBlockFire >= BLOCK_COOLDOWN then
                         if not (cachedCooldown and cachedCooldown.Text ~= "") then
                             fireRemoteBlock()
@@ -407,7 +344,7 @@ RunService.Heartbeat:Connect(function()
 end)
 
 -- ============================================================
--- AIMBOT (team-aware, velocity/advanced prediction)
+-- AIMBOT
 -- ============================================================
 local aimbotEnabled = false
 local aimbotPredictionMode = "Velocity"
@@ -522,7 +459,7 @@ PlayerGui.DescendantAdded:Connect(function(d)
 end)
 
 -- ============================================================
--- HDT (range slider only in Tech tab)
+-- HDT
 -- ============================================================
 local hitboxDraggingTech = false
 local _hitboxDraggingDebounce = false
@@ -646,7 +583,7 @@ RunService.Heartbeat:Connect(function()
 end)
 
 -- ============================================================
--- ESP / STAMINA / MISC state
+-- ESP / STAMINA state
 -- ============================================================
 local espEnabled = false
 local function addESP(obj)
@@ -740,14 +677,14 @@ local Tabs = {
     AutoBlock = Window:AddTab("Auto Block", "shield"),
     AutoPunch = Window:AddTab("Auto Punch", "sword"),
     Aimbot    = Window:AddTab("Aimbot", "crosshair"),
-    DotCheck  = Window:AddTab("Dot Check", "target"),
+    Box       = Window:AddTab("Box", "box"),
     Tech      = Window:AddTab("Techs", "cpu"),
     Killer    = Window:AddTab("Killer", "settings"),
     Gen       = Window:AddTab("Generator", "settings"),
     Misc      = Window:AddTab("Misc", "box"),
 }
 
--- ESP FIRST
+-- ESP
 local VisGroup = Tabs.ESP:AddGroupbox({ Side = "Left", Name = "ESP", IconName = "monitor" })
 local espKillerActive, killerHighlights, killerEspThread = false, {}, nil
 local function clearKillerHighlights() for _, h in ipairs(killerHighlights) do if h.Parent then h:Destroy() end end; killerHighlights = {} end
@@ -859,12 +796,12 @@ StamGroup:AddSlider("StaminaGain", { Text = "Stamina Gain", Default = staminaGai
 StamGroup:AddSlider("StaminaDrain", { Text = "Stamina Drain", Default = staminaDrainValue, Min = 0, Max = 1000, Rounding = 1, Callback = function(v) staminaDrainValue = tonumber(v) or defaultStaminaDrain; sprintModule.StaminaDrain = staminaDrainValue end })
 StamGroup:AddSlider("RegenDelay", { Text = "Regen Delay", Default = regenDelayValue, Min = 0, Max = 10, Rounding = 0.1, Callback = function(v) regenDelayValue = tonumber(v) or defaultRegenDelay; sprintModule.StaminaRegenDelay = regenDelayValue end })
 
--- AUTO BLOCK (no range)
+-- AUTO BLOCK
 local messageWhenAutoBlockOn, messageWhenAutoBlock = false, ""
 local ABGroup = Tabs.AutoBlock:AddGroupbox({ Side = "Left", Name = "Auto Block", IconName = "shield" })
 ABGroup:AddToggle("AutoBlock", { Text = "Auto Block", Default = false, Callback = function(v) autoBlockOn = v end })
 ABGroup:AddLabel("Detects: Slash, Tag, Stab, Carving Slash, Eviscerate, Lacerate, Perforating, Sacrificial Dagger")
-ABGroup:AddLabel("No range check — fires whenever M1 detected. Box spawns automatically.")
+ABGroup:AddLabel("No range check. Box spawns automatically in front of killer.")
 
 local ABGroup2 = Tabs.AutoBlock:AddGroupbox({ Side = "Right", Name = "Misc", IconName = "shield-check" })
 ABGroup2:AddToggle("MsgWhenBlock", { Text = "Message When Blocking", Default = false, Callback = function(v) messageWhenAutoBlockOn = v end })
@@ -889,21 +826,12 @@ AimGroup:AddSlider("AimbotPredTime", { Text = "Prediction Time (sec)", Default =
 AimGroup:AddInput("AimbotLock", { Text = "Lock Duration (sec)", Default = "0.9", Numeric = true, Finished = false, Callback = function(v) aimbotLockTime = tonumber(v) or aimbotLockTime end })
 AimGroup:AddLabel("Triggers: Slash, Sacrificial Dagger, Charge, Punch, One Shot, Flintlock")
 
--- DOT CHECK TAB (Box Editing + Zone Select, no toggles for box itself)
-local BoxGroup = Tabs.DotCheck:AddGroupbox({ Side = "Left", Name = "Box Editing", IconName = "box" })
-BoxGroup:AddSlider("BoxSize", { Text = "Box Size", Default = 5, Min = 1, Max = 20, Rounding = 0.5, Callback = function(v) boxSize = tonumber(v) or boxSize end })
-BoxGroup:AddSlider("BoxLifetime", { Text = "Box Lifetime (sec)", Default = 0.35, Min = 0.05, Max = 2, Rounding = 0.05, Callback = function(v) boxLifetime = tonumber(v) or boxLifetime end })
-BoxGroup:AddSlider("BoxTransparency", { Text = "Box Transparency", Default = 0.55, Min = 0, Max = 1, Rounding = 0.05, Callback = function(v) boxTransparency = tonumber(v) or boxTransparency end })
-BoxGroup:AddLabel("Box is obligatory — spawns in front of killer whenever M1 detected. No offset needed.")
-
-local ZoneGroup = Tabs.DotCheck:AddGroupbox({ Side = "Right", Name = "Zone Select", IconName = "target" })
-ZoneGroup:AddToggle("DetectionVisual", { Text = "Zone Select (Circle Around Killer)", Default = false, Callback = function(v)
-    killerCirclesVisible = v
-    for _, k in ipairs(KillersFolder:GetChildren()) do
-        if v then addKillerCircle(k) else removeKillerCircle(k) end
-    end
-end })
-ZoneGroup:AddInput("ZoneRange", { Text = "Zone Radius", Default = "18", Numeric = true, Finished = false, Callback = function(v) detectionRange = tonumber(v) or detectionRange end })
+-- BOX TAB (only L/W/H)
+local BoxGroup = Tabs.Box:AddGroupbox({ Side = "Left", Name = "Box Editing", IconName = "box" })
+BoxGroup:AddSlider("BoxLength", { Text = "Length", Default = 5, Min = 1, Max = 20, Rounding = 0.5, Callback = function(v) boxLength = tonumber(v) or boxLength end })
+BoxGroup:AddSlider("BoxWidth",  { Text = "Width",  Default = 5, Min = 1, Max = 20, Rounding = 0.5, Callback = function(v) boxWidth  = tonumber(v) or boxWidth  end })
+BoxGroup:AddSlider("BoxHeight", { Text = "Height", Default = 5, Min = 1, Max = 20, Rounding = 0.5, Callback = function(v) boxHeight = tonumber(v) or boxHeight end })
+BoxGroup:AddLabel("Box is obligatory — spawns touching the front face of the killer automatically when an M1 is detected.")
 
 -- TECH
 local TechGroup = Tabs.Tech:AddGroupbox({ Side = "Left", Name = "Techs", IconName = "cpu" })
