@@ -1,7 +1,6 @@
 --[[
     EIN HUB | Forsaken
-    Compact build: Nolsaken ESP + stamina, Saved GH Aimbot + M1 Auto Block.
-    Only the requested features are included. No Skidsaken Anti-Bait/Zone/Hitbox/Line/Box modes.
+    Ein Hub: Nolsaken ESP + stamina, Skidsaken Box Auto Block, and GH Aimbot.
 ]]
 
 local Players = game:GetService("Players")
@@ -945,6 +944,7 @@ local Tabs = {
     ESP = Window:AddTab("ESP", "eye"),
     Stamina = Window:AddTab("Stamina", "zap"),
     AutoBlock = Window:AddTab("Auto Block", "shield"),
+    Box = Window:AddTab("Box", "box"),
     Aimbot = Window:AddTab("GH Aimbot", "crosshair"),
     UI = Window:AddTab("UI Settings", "settings")
 }
@@ -1085,17 +1085,16 @@ end)
 
 
 --==============================================================
--- SAVED AUTO BLOCK CORE (single Auto Block + one M1 source)
--- Nolsaken player/killer facing checks are the only facing checks.
+-- AUTO BLOCK: Ability attribute + Sound + Animation, all enabled together.
+-- Skidsaken-style Box is a mandatory spatial gate; no facing checks.
 --==============================================================
 local AutoBlock = {
     Enabled = false,
-    DetectMode = "vippro", -- vippro / Sound / Animation
     Range = 18,
-    PlayerFacingEnabled = false,
-    PlayerFacingAngle = 90,
-    KillerFacingEnabled = false,
-    KillerFacingAngle = 90,
+    BoxSize = 6,
+    BoxOffset = 3,
+    BoxTransparency = 0.8,
+    BoxColor = Color3.fromRGB(255, 255, 255),
     Cooldown = 0.20,
     LastBlock = 0,
     Connections = {},
@@ -1118,26 +1117,14 @@ local function IsLocalPlayerKiller()
     return char ~= nil and killers ~= nil and char:IsDescendantOf(killers)
 end
 
-local function IsPlayerFacingKiller(myRoot, killerRoot)
-    if not AutoBlock.PlayerFacingEnabled then return true end
+local function IsInsideMandatoryBox(myRoot, killerRoot)
     if not myRoot or not killerRoot then return false end
-    local direction = killerRoot.Position - myRoot.Position
-    local flatDirection = Vector3.new(direction.X, 0, direction.Z)
-    local look = Vector3.new(myRoot.CFrame.LookVector.X, 0, myRoot.CFrame.LookVector.Z)
-    if flatDirection.Magnitude < 0.001 or look.Magnitude < 0.001 then return false end
-    local dot = math.clamp(look.Unit:Dot(flatDirection.Unit), -1, 1)
-    return math.deg(math.acos(dot)) <= AutoBlock.PlayerFacingAngle
-end
-
-local function IsKillerFacingPlayer(myRoot, killerRoot)
-    if not AutoBlock.KillerFacingEnabled then return true end
-    if not myRoot or not killerRoot then return false end
-    local direction = myRoot.Position - killerRoot.Position
-    local flatDirection = Vector3.new(direction.X, 0, direction.Z)
-    local look = Vector3.new(killerRoot.CFrame.LookVector.X, 0, killerRoot.CFrame.LookVector.Z)
-    if flatDirection.Magnitude < 0.001 or look.Magnitude < 0.001 then return false end
-    local dot = math.clamp(look.Unit:Dot(flatDirection.Unit), -1, 1)
-    return math.deg(math.acos(dot)) <= AutoBlock.KillerFacingAngle
+    local size = math.clamp(tonumber(AutoBlock.BoxSize) or 6, 1, 40)
+    local offset = math.clamp(tonumber(AutoBlock.BoxOffset) or 3, -30, 30)
+    local boxCF = killerRoot.CFrame * CFrame.new(0, 0, -offset)
+    local localPos = boxCF:PointToObjectSpace(myRoot.Position)
+    local half = size * 0.5
+    return math.abs(localPos.X) <= half and math.abs(localPos.Z) <= half and math.abs(localPos.Y) <= math.max(5, half)
 end
 
 local function FindBlockRemote()
@@ -1168,8 +1155,8 @@ local function TryAutoBlock(killer)
     local killerRoot = killer:FindFirstChild("HumanoidRootPart") or killer:FindFirstChild("RootPart")
     if not myRoot or not killerRoot then return end
     if (myRoot.Position - killerRoot.Position).Magnitude > AutoBlock.Range then return end
-    if not IsPlayerFacingKiller(myRoot, killerRoot) then return end
-    if not IsKillerFacingPlayer(myRoot, killerRoot) then return end
+    -- Skidsaken Box is mandatory for every detection source.
+    if not IsInsideMandatoryBox(myRoot, killerRoot) then return end
     local now = os.clock()
     if now - AutoBlock.LastBlock < AutoBlock.Cooldown then return end
     if FireBlock() then AutoBlock.LastBlock = now end
@@ -1316,11 +1303,8 @@ local function ScanKillerHooks()
     if not folder then return end
     for _, killer in ipairs(folder:GetChildren()) do
         for _, descendant in ipairs(killer:GetDescendants()) do
-            if AutoBlock.DetectMode == "Sound" and descendant:IsA("Sound") then
-                HookKillerSound(descendant)
-            elseif AutoBlock.DetectMode == "Animation" and descendant:IsA("Animator") then
-                HookKillerAnimator(descendant)
-            end
+            if descendant:IsA("Sound") then HookKillerSound(descendant) end
+            if descendant:IsA("Animator") then HookKillerAnimator(descendant) end
         end
     end
 end
@@ -1339,48 +1323,42 @@ local function StartAutoBlock()
     task.spawn(function()
         while AutoBlock.Enabled do
             local now = os.clock()
-            if AutoBlock.DetectMode == "vippro" then
-                local folder = GetKillersFolder()
-                if folder then
-                    for _, killer in ipairs(folder:GetChildren()) do
-                        local current = killer:GetAttribute("AbilityLastUsed")
-                        local state = AutoBlock.AbilityValues[killer]
-                        if not state then
-                            AutoBlock.AbilityValues[killer] = {Value=current}
-                        elseif current ~= state.Value then
-                            state.Value = current
-                            if current ~= nil then TryAutoBlock(killer) end
-                        end
+            local folder = GetKillersFolder()
+            if folder then
+                for _, killer in ipairs(folder:GetChildren()) do
+                    local current = killer:GetAttribute("AbilityLastUsed")
+                    local state = AutoBlock.AbilityValues[killer]
+                    if not state then
+                        AutoBlock.AbilityValues[killer] = {Value=current}
+                    elseif current ~= state.Value then
+                        state.Value = current
+                        if current ~= nil then TryAutoBlock(killer) end
                     end
                 end
-            else
-                if now - AutoBlock.LastScan >= 2.5 then
-                    ScanM1Ids()
-                    AutoBlock.LastScan = now
-                end
-                ScanKillerHooks()
             end
+            if now - AutoBlock.LastScan >= 2.5 then
+                ScanM1Ids()
+                AutoBlock.LastScan = now
+            end
+            ScanKillerHooks()
             task.wait(0.15)
         end
     end)
 end
 
 local ABGroup = Tabs.AutoBlock:AddLeftGroupbox("Auto Block")
-local ABFacingGroup = Tabs.AutoBlock:AddRightGroupbox("Nolsaken Facing Checks")
+local BoxInfo = Tabs.AutoBlock:AddRightGroupbox("Mandatory Box")
 ABGroup:AddToggle("Ein_AutoBlock", {Text="Enable Auto Block", Default=false, Callback=function(v) if v then StartAutoBlock() else StopAutoBlock() end end})
-ABGroup:AddDropdown("Ein_M1Detect", {Values={"vippro", "Sound", "Animation"}, Default=1, Multi=false, Text="M1 Detection", Callback=function(v)
-    local newMode = tostring(v or "vippro")
-    if newMode ~= "Sound" and newMode ~= "Animation" then newMode = "vippro" end
-    AutoBlock.DetectMode = newMode
-    if AutoBlock.Enabled then StopAutoBlock(); StartAutoBlock() end
-end})
-ABGroup:AddSlider("Ein_ABRange", {Text="Block Range", Default=18, Min=3, Max=60, Rounding=1, Callback=function(v) AutoBlock.Range=v end})
+ABGroup:AddLabel("Detection: Ability + Sound + Animation (all active)")
+ABGroup:AddSlider("Ein_ABRange", {Text="Maximum Block Range", Default=18, Min=3, Max=60, Rounding=1, Callback=function(v) AutoBlock.Range=v end})
 ABGroup:AddSlider("Ein_ABCooldown", {Text="Block Cooldown", Default=0.20, Min=0.05, Max=1, Rounding=2, Callback=function(v) AutoBlock.Cooldown=v end})
-ABFacingGroup:AddToggle("Ein_PlayerFacing", {Text="Player Facing Check", Default=false, Callback=function(v) AutoBlock.PlayerFacingEnabled=v end})
-ABFacingGroup:AddSlider("Ein_PlayerFacingAngle", {Text="Player Facing Angle", Default=90, Min=30, Max=180, Rounding=1, Callback=function(v) AutoBlock.PlayerFacingAngle=v end})
-ABFacingGroup:AddToggle("Ein_KillerFacing", {Text="Killer Facing Check", Default=false, Callback=function(v) AutoBlock.KillerFacingEnabled=v end})
-ABFacingGroup:AddSlider("Ein_KillerFacingAngle", {Text="Killer Facing Angle", Default=90, Min=30, Max=180, Rounding=1, Callback=function(v) AutoBlock.KillerFacingAngle=v end})
-
+BoxInfo:AddLabel("Skidsaken Box is mandatory. Ability, Sound and Animation detections all pass through this box check.")
+local BoxTab = Tabs.Box:AddLeftGroupbox("Box Editor")
+BoxTab:AddSlider("Ein_BoxSize", {Text="Box Size", Default=6, Min=1, Max=40, Rounding=1, Callback=function(v) AutoBlock.BoxSize=v end})
+BoxTab:AddSlider("Ein_BoxOffset", {Text="Box Offset", Default=3, Min=-30, Max=30, Rounding=1, Callback=function(v) AutoBlock.BoxOffset=v end})
+BoxTab:AddSlider("Ein_BoxTransparency", {Text="Box Transparency", Default=0.8, Min=0, Max=1, Rounding=2, Callback=function(v) AutoBlock.BoxTransparency=v end})
+BoxTab:AddLabel("Box gate is always active while Auto Block is enabled. No facing checks are used.")
+BoxTab:AddLabel("Positive offset moves the box forward from the killer; negative moves it behind.")
 
 --==============================================================
 -- SAVED GH AIMBOT
@@ -1645,4 +1623,4 @@ Tabs.UI:AddLeftGroupbox("Ein Hub"):AddButton("Unload Ein Hub", function()
     pcall(function() Window:Close() end)
 end)
 
-print("[Ein Hub] Loaded: ESP, Stamina, Auto Block, GH Aimbot")
+print("[Ein Hub] Loaded: ESP, Stamina, Box Auto Block (Ability + Sound + Animation), GH Aimbot")
