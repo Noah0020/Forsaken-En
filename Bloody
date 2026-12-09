@@ -77,7 +77,8 @@ local function GetBoxOffset()
     return tonumber(_G.HitboxOffset) or -1.4
 end
 
--- Ping (seconds). Predict player position so block still lands on high ping.
+-- Live ping in seconds (follows YOUR connection every call — not a fixed preset)
+local _pingSmooth = 0.05
 local function GetPingSec()
     local ms = 0
     pcall(function()
@@ -90,15 +91,17 @@ local function GetPingSec()
         pcall(function() ms = (LocalPlayer:GetNetworkPing() or 0) * 1000 end)
     end
     if type(ms) ~= "number" or ms ~= ms or ms < 0 then ms = 0 end
-    if ms > 1000 then ms = 1000 end
-    return ms / 1000
+    -- hard sanity only (avoid NaN/inf), still tracks 0–800ms+ real ping
+    if ms > 800 then ms = 800 end
+    local sec = ms / 1000
+    -- smooth so it tracks your ping without jitter spikes
+    _pingSmooth = _pingSmooth + (sec - _pingSmooth) * 0.25
+    return _pingSmooth
 end
 
--- Half-RTT prediction window (capped).
+-- Prediction window = half your RTT (adapts automatically as ping rises/falls)
 local function GetPredictSec()
-    local half = GetPingSec() * 0.5
-    if half > 0.22 then half = 0.22 end
-    return half
+    return GetPingSec() * 0.5
 end
 
 -- Punch table defined early to avoid nil index in MonitorBlockSuccess
@@ -107,9 +110,10 @@ local t17 = { AutoPunch = false, PunchAim = false, AimDistance = 50, TrackingEna
 local INSTANCE_ALIVE = true
 local KillerState    = { isKiller = false }
 local DetectMode = {
-    anyNeedsSound = function() return _G.AutoBlockEnabled end,
-    anyNeedsAnim  = function() return _G.AutoBlockEnabled end,
-    anyExternal   = function() return _G.AutoBlockEnabled end,
+    -- Names mode uses sound-name M1Ears; Ids mode uses ability attributes (Jj1-style)
+    anyNeedsSound = function() return _G.AutoBlockEnabled and _G.AutoBlockMode == "Names" end,
+    anyNeedsAnim  = function() return false end,
+    anyExternal   = function() return _G.AutoBlockEnabled and _G.AutoBlockMode == "Names" end,
     allows        = function(_, _) return true end,
 }
 
@@ -169,7 +173,41 @@ local sound_blockstart = {
 -- ══════════════════════════════════════════════════════════════
 -- BOX HITBOX (from Jj1saken) – Auto Block is wired to this
 -- ══════════════════════════════════════════════════════════════
--- Fast OBB check + velocity/ping prediction (no workspace query)
+-- Fast OBB + adaptive ping + killer turn/move prediction
+local _killerLookHist = {} -- [killer] = { look = Vector3, t = number }
+
+local function GetKillerPredictedCFrame(kPart, killer)
+    local now = tick()
+    local look = kPart.CFrame.LookVector
+    local hist = _killerLookHist[killer]
+    local predLook = look
+    if hist then
+        local dt = now - hist.t
+        if dt > 1e-4 and dt < 0.25 then
+            local delta = look - hist.look
+            -- extrapolate look by half-RTT so turning killers don't lag the box
+            predLook = (look + delta * (GetPredictSec() / dt)).Unit
+            if predLook.Magnitude < 0.1 then predLook = look end
+        end
+    end
+    _killerLookHist[killer] = { look = look, t = now }
+    local pos = kPart.Position
+    local vel = Vector3.zero
+    pcall(function() vel = kPart.AssemblyLinearVelocity end)
+    local predPos = pos + vel * GetPredictSec()
+    -- build CFrame facing predicted look at predicted position
+    local right = predLook:Cross(Vector3.yAxis)
+    if right.Magnitude < 0.05 then right = predLook:Cross(Vector3.xAxis) end
+    right = right.Unit
+    local up = right:Cross(predLook).Unit
+    return CFrame.fromMatrix(predPos, right, up, -predLook)
+end
+
+local function PointInBox(worldPos, boxCF, half)
+    local lp = boxCF:PointToObjectSpace(worldPos)
+    return math.abs(lp.X) <= half.X and math.abs(lp.Y) <= half.Y and math.abs(lp.Z) <= half.Z
+end
+
 local function v42(killerModel)
     local char = LocalPlayer.Character
     if not char then return false end
@@ -181,18 +219,13 @@ local function v42(killerModel)
     if not kPart then return false end
 
     local predict = GetPredictSec()
-    local vel = Vector3.zero
-    pcall(function()
-        vel = myPart.AssemblyLinearVelocity
-    end)
-    local predPos = myPart.Position + vel * predict
+    local myVel = Vector3.zero
+    pcall(function() myVel = myPart.AssemblyLinearVelocity end)
+    local predMe = myPart.Position + myVel * predict
 
-    local boxCF = kPart.CFrame * CFrame.new(0, 0, GetBoxOffset())
+    local boxCF = GetKillerPredictedCFrame(kPart, killerModel) * CFrame.new(0, 0, GetBoxOffset())
     local half = GetBoxSize() * 0.5
-    local lp = boxCF:PointToObjectSpace(predPos)
-    return math.abs(lp.X) <= half.X
-        and math.abs(lp.Y) <= half.Y
-        and math.abs(lp.Z) <= half.Z
+    return PointInBox(predMe, boxCF, half) or PointInBox(myPart.Position, boxCF, half)
 end
 
 local function v42Now(killerModel)
@@ -206,10 +239,7 @@ local function v42Now(killerModel)
     if not kPart then return false end
     local boxCF = kPart.CFrame * CFrame.new(0, 0, GetBoxOffset())
     local half = GetBoxSize() * 0.5
-    local lp = boxCF:PointToObjectSpace(myPart.Position)
-    return math.abs(lp.X) <= half.X
-        and math.abs(lp.Y) <= half.Y
-        and math.abs(lp.Z) <= half.Z
+    return PointInBox(myPart.Position, boxCF, half)
 end
 
 local BoxSessions = {}
@@ -222,6 +252,7 @@ local function DestroyBoxSession(killer)
     if s.part and s.part.Parent then pcall(function() s.part:Destroy() end) end
 end
 
+-- Jj1-style box: spawn on detect, fire only when inside (current or ping-predicted)
 local function v49(killer)
     if not killer or not killer.Parent then return end
     if KillerState.isKiller then return end
@@ -243,7 +274,7 @@ local function v49(killer)
         end
     end
 
-    -- Fast path: already inside (now or ping-predicted) → fire immediately
+    -- Fast path: already / predicted inside → fire now
     if v42Now(killer) or v42(killer) then
         DestroyBoxSession(killer)
         doFire()
@@ -259,7 +290,7 @@ local function v49(killer)
             part.Size = GetBoxSize()
             part.Color = _G.HitboxColor or Color3.fromRGB(255, 255, 255)
             part.Material = Enum.Material.ForceField
-            part.CFrame = kPart.CFrame * CFrame.new(0, 0, GetBoxOffset())
+            part.CFrame = GetKillerPredictedCFrame(kPart, killer) * CFrame.new(0, 0, GetBoxOffset())
             part.Parent = workspace
             Debris:AddItem(part, 0.2)
         end
@@ -284,7 +315,7 @@ local function v49(killer)
         part.Size = GetBoxSize()
         part.Color = _G.HitboxColor or Color3.fromRGB(255, 255, 255)
         part.Material = Enum.Material.ForceField
-        part.CFrame = kPart.CFrame * CFrame.new(0, 0, GetBoxOffset())
+        part.CFrame = GetKillerPredictedCFrame(kPart, killer) * CFrame.new(0, 0, GetBoxOffset())
         part.Parent = workspace
         if _G.ShowOutline then
             local sb = Instance.new("SelectionBox")
@@ -311,7 +342,7 @@ local function v49(killer)
             or killer:FindFirstChild("RootPart")
         if part and part.Parent and kp then
             part.Size = GetBoxSize()
-            part.CFrame = kp.CFrame * CFrame.new(0, 0, GetBoxOffset())
+            part.CFrame = GetKillerPredictedCFrame(kp, killer) * CFrame.new(0, 0, GetBoxOffset())
         end
         if v42Now(killer) or v42(killer) then
             session.fired = true
@@ -433,7 +464,9 @@ end
 -- FAST: fire on every AbilityLastUsed increment, skip only bait setups.
 -- No range, no facing, no castLock, minimal 0.02s debounce just to avoid duplicate same-frame fires.
 function AttrHeartbeat()
+    -- Ids mode = Jj1 attribute AbilityLastUsed system (not sound asset ids)
     if not _G.AutoBlockEnabled or KillerState.isKiller then return end
+    if _G.AutoBlockMode ~= "Ids" then return end
     local kf = Workspace:FindFirstChild("Players") and Workspace.Players:FindFirstChild("Killers")
     if not kf then return end
     local now = tick()
@@ -647,17 +680,15 @@ function OnKillerM1External(killer, sourceKind)
     if not killer or not killer.Parent then return end
     if KillerState and KillerState.isKiller then return end
     if not _G.AutoBlockEnabled then return end
-
-    local mode = _G.AutoBlockMode
-    if mode == "Ids" and sourceKind ~= "Id" then return end
-    if mode == "Names" and sourceKind ~= "Name" then return end
+    -- Names mode only (Ids uses attribute AttrHeartbeat)
+    if _G.AutoBlockMode ~= "Names" then return end
+    if sourceKind ~= "Name" then return end
 
     local now = tick()
     local last = M1Ears.lastFire[killer] or 0
     if now - last < 0.03 then return end
     M1Ears.lastFire[killer] = now
 
-    -- Both modes: spawn box and only remote-fire when inside
     v49(killer)
 end
 
@@ -729,10 +760,7 @@ local function M1Ears_ArmSound(snd)
         local km = M1Ears_ResolveKiller(snd)
         if not km then return end
 
-        local mode = _G.AutoBlockMode
-        if mode == "Ids" and M1Ears.idSwingMap[curId] then
-            OnKillerM1External(km, "Id")
-        elseif mode == "Names" and (M1Ears.nameSwingMap[curId] or M1_IsNameLike(snd.Name)) then
+        if _G.AutoBlockMode == "Names" and (M1Ears.nameSwingMap[curId] or M1_IsNameLike(snd.Name)) then
             OnKillerM1External(km, "Name")
         end
     end
@@ -771,7 +799,8 @@ local function M1Ears_MountAnimEar(k)
         if not M1Ears.running or not DetectMode.anyNeedsAnim() then return end
         local aid = track and track.Animation and tostring(track.Animation.AnimationId):match("%d+")
         -- Animations are asset-ID based → Ids mode only
-        if aid and M1Ears.idAnimMap[aid] and _G.AutoBlockMode == "Ids" then
+        -- Ids mode uses attributes, not anim asset ids
+        if false and aid and M1Ears.idAnimMap[aid] then
             OnKillerM1External(k, "Id")
         end
     end)
@@ -1425,10 +1454,14 @@ TabBlock:CreateDropdown({
     callback = function(v)
         local c = type(v) == "table" and v[1] or v
         if c == "Ids" or c == "Names" then
+            -- only one active at a time
             _G.AutoBlockMode = c
             AB.attrStates = {}
             M1Ears.lastFire = {}
-            pcall(M1Ears_Scan)
+            for k in pairs(BoxSessions) do DestroyBoxSession(k) end
+            -- Ids = attribute system (no ears). Names = sound-name ears.
+            pcall(SyncM1Ears)
+            if c == "Names" then pcall(M1Ears_Scan) end
         end
     end,
 })
@@ -1487,30 +1520,14 @@ TabBlock:CreateSlider({
     callback = function(v) _G.BlockDelay = tonumber(v) or 0 end,
 })
 
-TabBlock:CreateSection("Success Hitbox")
 TabBlock:CreateToggle({
-    name = "Show Success Hitbox", flag = "ShowSuccessHitbox", value = true,
-    callback = function(v) _G.ShowSuccessHitbox = v end,
-})
-TabBlock:CreateToggle({
-    name = "Show Outline", flag = "ShowSuccessOutline", value = true,
-    callback = function(v) _G.ShowSuccessOutline = v end,
-})
-TabBlock:CreateSlider({
-    name = "Hitbox Multiplier", range = {0.5, 3}, increment = 0.1, value = 1,
-    callback = function(v) _G.HitboxMultiplier = v end,
-})
-TabBlock:CreateSlider({
-    name = "Hitbox Distance", range = {0, 8}, increment = 0.1, value = 3,
-    callback = function(v) _G.HitboxDistance = v end,
+    name = "Show Outline", flag = "ShowOutline", value = true,
+    callback = function(v) _G.ShowOutline = v end,
 })
 TabBlock:CreateSlider({
     name = "Hitbox Transparency", range = {0, 1}, increment = 0.05, value = 0.5,
-    callback = function(v) _G.HitboxTransparency = v end,
-})
-TabBlock:CreateSlider({
-    name = "Outline Transparency", range = {0, 1}, increment = 0.05, value = 0.6,
-    callback = function(v) _G.OutlineTransparency = v end,
+    flag = "HitboxTransparency",
+    callback = function(v) _G.HitboxTransparency = tonumber(v) or 0.5 end,
 })
 
 TabBlock:CreateSection("Auto Punch")
@@ -2006,21 +2023,48 @@ function GH_Aimbot_Start()
             return
         end
         local pos = tgtRoot.Position; local aimPos = pos; local pred = v.Prediction or 0
-        if pred > 0 and tgtHum and tgtHum.MoveDirection.Magnitude > 0 then
-            aimPos = pos + tgtHum.MoveDirection.Unit * pred
+        if pred > 0 then
+            local vel = Vector3.zero
+            pcall(function() vel = tgtRoot.AssemblyLinearVelocity end)
+            if vel.Magnitude > 0.5 then
+                aimPos = pos + vel.Unit * math.min(vel.Magnitude, pred * 12) * (pred / 10)
+            elseif tgtHum and tgtHum.MoveDirection.Magnitude > 0 then
+                aimPos = pos + tgtHum.MoveDirection.Unit * pred
+            end
         end
         local gm = GH_Aimbot.GlobalMode
-        local cf = CFrame.lookAt(myRoot.Position, Vector3.new(aimPos.X, myRoot.Position.Y, aimPos.Z))
+        local flatAim = Vector3.new(aimPos.X, myRoot.Position.Y, aimPos.Z)
+        local cf = CFrame.lookAt(myRoot.Position, flatAim)
         local function applyLock()
-            if mode == "Chance" then myRoot.CFrame = cf
-            elseif (pos - myRoot.Position).Magnitude < 6 then myRoot.CFrame = cf
-            else myRoot.CFrame = myRoot.CFrame:Lerp(cf, 0.65) end
+            if mode == "Chance" then
+                myRoot.CFrame = cf
+            elseif (pos - myRoot.Position).Magnitude < 6 then
+                myRoot.CFrame = cf
+            else
+                -- dt-stable lerp (less fight when target moves)
+                myRoot.CFrame = myRoot.CFrame:Lerp(cf, 0.55)
+            end
         end
         if gm == "Char + Cam Lock" then
             applyLock()
             local cam = Workspace.CurrentCamera
-            if cam then cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, aimPos), 0.75) end
-        else applyLock() end
+            if cam then
+                -- Stabilize: keep camera position, soft-look at aim (was 0.75 → spin)
+                -- Align mostly with character yaw so Cam+Char don't fight each other
+                local camPos = cam.CFrame.Position
+                local lookTarget = Vector3.new(aimPos.X, aimPos.Y, aimPos.Z)
+                local desired = CFrame.lookAt(camPos, lookTarget)
+                -- much softer + blend with character facing to stop rapid shake
+                local charFwd = myRoot.CFrame.LookVector
+                local mixedLook = (desired.LookVector * 0.55 + Vector3.new(charFwd.X, desired.LookVector.Y, charFwd.Z).Unit * 0.45)
+                if mixedLook.Magnitude > 0.01 then
+                    desired = CFrame.lookAt(camPos, camPos + mixedLook.Unit)
+                end
+                cam.CFrame = cam.CFrame:Lerp(desired, 0.28)
+            end
+        else
+            applyLock()
+        end
     end)
 end
 function GH_Aimbot_Stop()
