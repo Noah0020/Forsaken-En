@@ -34,7 +34,7 @@ local Window = Rayfield:CreateWindow({
 -- ══════════════════════════════════════════════════════════════
 _G.BlockMode        = "Guest 1337"
 _G.AutoBlockEnabled = false
-_G.AutoBlockMode    = "Ids"  -- "Ids" | "Names" (only one active; both wired to Box)
+_G.AutoBlockMode    = "Ids"  -- "Ids" | "Attribute" (only one active; both wired to Box)
 _G.ShowSuccessHitbox = true
 _G.ShowSuccessOutline = true
 _G.ShowOutline         = true
@@ -87,16 +87,14 @@ local _pingHighSince = nil
 local _lastPingNotify = 0
 
 local function GetPingMsRaw()
+    -- Network Data Ping only (Stats.Network.ServerStatsItem["Data Ping"])
     local ms = 0
     pcall(function()
-        local n = Stats:FindFirstChild("Network")
-        local s = n and n:FindFirstChild("ServerStatsItem")
-        local d = s and s:FindFirstChild("Data Ping")
-        if d then ms = d:GetValue() end
+        local item = Stats.Network.ServerStatsItem["Data Ping"]
+        if item then
+            ms = item:GetValue()
+        end
     end)
-    if not ms or ms <= 0 then
-        pcall(function() ms = (LocalPlayer:GetNetworkPing() or 0) * 1000 end)
-    end
     if type(ms) ~= "number" or ms ~= ms or ms < 0 then ms = 0 end
     if ms > 1000 then ms = 1000 end
     return ms
@@ -174,10 +172,10 @@ local t17 = { AutoPunch = false, PunchAim = false, AimDistance = 50, TrackingEna
 local INSTANCE_ALIVE = true
 local KillerState    = { isKiller = false }
 local DetectMode = {
-    -- Names mode uses sound-name M1Ears; Ids mode uses ability attributes (Jj1-style)
-    anyNeedsSound = function() return _G.AutoBlockEnabled and _G.AutoBlockMode == "Names" end,
+    -- Modes are attribute-driven only (Ids / Attribute); no sound-name path
+    anyNeedsSound = function() return false end,
     anyNeedsAnim  = function() return false end,
-    anyExternal   = function() return _G.AutoBlockEnabled and _G.AutoBlockMode == "Names" end,
+    anyExternal   = function() return false end,
     allows        = function(_, _) return true end,
 }
 
@@ -247,28 +245,37 @@ local function GetKillerPredictedCFrame(kPart, killer)
     local predLook = look
     local sideShift = Vector3.zero
     if hist then
-        local dt = now - hist.t
-        if dt > 1e-4 and dt < 0.25 then
+        local dt = math.clamp(now - hist.t, 1e-4, 0.2)
+        -- Smooth look blend (less twitch than hard extrapolate)
+        local blended = hist.look:Lerp(look, 0.55)
+        if blended.Magnitude > 0.05 then
             local delta = look - hist.look
             local predT = GetPredictSec()
-            predLook = (look + delta * (predT / dt))
-            if predLook.Magnitude > 0.05 then predLook = predLook.Unit else predLook = look end
-            -- Shift box slightly toward the side the killer is turning into
-            local from = Vector3.new(hist.look.X, 0, hist.look.Z)
-            local to = Vector3.new(look.X, 0, look.Z)
-            if from.Magnitude > 0.05 and to.Magnitude > 0.05 then
-                local crossY = from.Unit:Cross(to.Unit).Y
-                local rate = crossY / dt
-                local rightFlat = Vector3.new(look.Z, 0, -look.X)
-                if rightFlat.Magnitude > 0.05 then
-                    rightFlat = rightFlat.Unit
-                    local shift = math.clamp(rate * math.max(predT, 0.05) * 5, -2.5, 2.5)
-                    sideShift = rightFlat * shift
-                end
+            local extrapolated = look + delta * math.clamp(predT / dt, 0, 2.5) * 0.35
+            if extrapolated.Magnitude > 0.05 then
+                predLook = blended:Lerp(extrapolated.Unit, 0.4)
+                if predLook.Magnitude > 0.05 then predLook = predLook.Unit else predLook = look end
+            else
+                predLook = blended.Unit
+            end
+        end
+        -- Soft side shift toward turn direction (capped small so it stays stable)
+        local from = Vector3.new(hist.look.X, 0, hist.look.Z)
+        local to = Vector3.new(look.X, 0, look.Z)
+        if from.Magnitude > 0.05 and to.Magnitude > 0.05 then
+            local crossY = from.Unit:Cross(to.Unit).Y
+            local rate = crossY / dt
+            local rightFlat = Vector3.new(look.Z, 0, -look.X)
+            if rightFlat.Magnitude > 0.05 then
+                rightFlat = rightFlat.Unit
+                local shift = math.clamp(rate * math.max(GetPredictSec(), 0.03) * 2.2, -1.2, 1.2)
+                -- smooth previous side shift if any
+                local prev = hist.side or Vector3.zero
+                sideShift = prev:Lerp(rightFlat * shift, 0.35)
             end
         end
     end
-    _killerLookHist[killer] = { look = look, t = now }
+    _killerLookHist[killer] = { look = look, t = now, side = sideShift }
     local pos = kPart.Position
     local vel = Vector3.zero
     pcall(function() vel = kPart.AssemblyLinearVelocity end)
@@ -492,7 +499,7 @@ function ShowSuccessGreenHitbox()
 end
 
 function FireAbilityByMode(skipSafety, forcedKiller)
-    -- Always wired to box for both Ids / Names modes
+    -- Always wired to box for Ids / Attribute
     if forcedKiller and forcedKiller.Parent then
         v49(forcedKiller)
         return
@@ -541,34 +548,72 @@ end
 -- FAST: fire on every AbilityLastUsed increment, skip only bait setups.
 -- No range, no facing, no castLock, minimal 0.02s debounce just to avoid duplicate same-frame fires.
 function AttrHeartbeat()
-    -- Ids mode = Jj1 attribute AbilityLastUsed system (not sound asset ids)
     if not _G.AutoBlockEnabled or KillerState.isKiller then return end
-    if _G.AutoBlockMode ~= "Ids" then return end
+    local mode = _G.AutoBlockMode
+    if mode ~= "Ids" and mode ~= "Attribute" then return end
+
     local kf = Workspace:FindFirstChild("Players") and Workspace.Players:FindFirstChild("Killers")
     if not kf then return end
+    local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
     local now = tick()
+
+    -- Ids window: after an ability, keep checking box for a short time (no facing)
+    for k, expiry in pairs(_killerWindow) do
+        if not k or not k.Parent or now > expiry then
+            _killerWindow[k] = nil
+        elseif mode == "Ids" then
+            if v42Now(k) or v42(k) then
+                if now - AB.attrDebounce >= 0.01 then
+                    AB.attrDebounce = now
+                    v49(k)
+                end
+                _killerWindow[k] = nil
+            end
+        end
+    end
+
     for _, k in ipairs(kf:GetChildren()) do
         if k:IsA("Model") then
             local alu = k:GetAttribute("AbilityLastUsed") or 0
             local au  = k:GetAttribute("AbilitiesUsed") or 0
-            local st = AB.attrStates[k]
+            local st  = AB.attrStates[k]
             if not st then
-                AB.attrStates[k] = { lastAbility = alu, lastUsed = au, isBait = false }
+                AB.attrStates[k] = { lastAbility = alu, lastUsed = au, isBait = false, castLockUntil = 0 }
             else
+                local abilityInc = alu > st.lastAbility
                 if au > st.lastUsed then st.isBait = true end
-                if alu > st.lastAbility then
-                    if st.isBait then
-                        st.isBait = false
+                if abilityInc then
+                    if st.castLockUntil and now < st.castLockUntil then
+                        st.lastAbility = alu
+                        st.lastUsed = au
                     else
-                        if now - AB.attrDebounce >= 0.01 then
-                            AB.attrDebounce = now
-                            -- Both modes are wired to the box (spawn + only fire if inside)
-                            v49(k)
+                        if st.isBait then
+                            st.isBait = false
+                        else
+                            st.castLockUntil = now + 0.08
+                            if now - AB.attrDebounce >= 0.01 then
+                                AB.attrDebounce = now
+                                if mode == "Attribute" then
+                                    -- Jj1: always spawn box, fire only when inside
+                                    v49(k)
+                                else
+                                    -- Ids: no facing. If already in box → fire via box; else open short window
+                                    if v42Now(k) or v42(k) then
+                                        v49(k)
+                                    else
+                                        _killerWindow[k] = now + 0.35
+                                        v49(k) -- still show box / wait inside
+                                    end
+                                end
+                            end
                         end
+                        st.lastAbility = alu
+                        st.lastUsed = au
                     end
+                else
+                    st.lastAbility = alu
+                    st.lastUsed = au
                 end
-                st.lastAbility = alu
-                st.lastUsed    = au
             end
         end
     end
@@ -1534,33 +1579,28 @@ TabBlock:CreateToggle({
     callback = function(v)
         _G.AutoBlockEnabled = v
         AB.attrStates = {}
-        SyncM1Ears()
+        for k in pairs(_killerWindow) do _killerWindow[k] = nil end
+        if not v then
+            for k in pairs(BoxSessions) do DestroyBoxSession(k) end
+            pcall(StopM1Ears)
+        end
     end,
 })
 TabBlock:CreateDropdown({
     name = "Auto Block Mode",
-    options = { "Ids", "Names" },
+    options = { "Ids", "Attribute" },
     value = "Ids",
     multiSelect = false,
     flag = "AutoBlockMode",
     callback = function(v)
         local c = type(v) == "table" and v[1] or v
-        if c == "Ids" or c == "Names" then
+        if c == "Ids" or c == "Attribute" then
+            -- only one mode active
             _G.AutoBlockMode = c
             AB.attrStates = {}
-            M1Ears.lastFire = {}
+            for k in pairs(_killerWindow) do _killerWindow[k] = nil end
             for k in pairs(BoxSessions) do DestroyBoxSession(k) end
-            -- clear armed flags so Names can re-arm all killer sounds
-            for snd, _ in pairs(M1Ears.soundConns) do
-                pcall(function()
-                    if snd then snd:SetAttribute("__SKID_M1_ARMED", nil) end
-                end)
-            end
-            pcall(SyncM1Ears)
-            if c == "Names" and _G.AutoBlockEnabled then
-                pcall(M1Ears_Scan)
-                pcall(StartM1Ears)
-            end
+            pcall(StopM1Ears)
         end
     end,
 })
