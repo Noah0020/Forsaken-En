@@ -48,6 +48,9 @@ _G.NoFog            = false
 _G.Fullbright       = false
 
 -- Box Block (from Jj1saken) – wired to Auto Block
+_G.BoxSizeX         = 4.5
+_G.BoxSizeY         = 6
+_G.BoxSizeZ         = 7.5
 _G.BaseHitboxSize   = Vector3.new(4.5, 6, 7.5)
 _G.HitboxScale      = 1
 _G.HitboxOffset     = -1.4
@@ -55,6 +58,48 @@ _G.HitboxColor      = Color3.fromRGB(255, 255, 255)
 _G.ShowHitboxVisual = true
 _G.HitboxDuration   = 1.5
 _G.BlockDelay       = 0
+
+local function SyncBaseHitboxSize()
+    _G.BaseHitboxSize = Vector3.new(
+        tonumber(_G.BoxSizeX) or 4.5,
+        tonumber(_G.BoxSizeY) or 6,
+        tonumber(_G.BoxSizeZ) or 7.5
+    )
+end
+
+local function GetBoxSize()
+    SyncBaseHitboxSize()
+    local scale = tonumber(_G.HitboxScale) or 1
+    return _G.BaseHitboxSize * scale
+end
+
+local function GetBoxOffset()
+    return tonumber(_G.HitboxOffset) or -1.4
+end
+
+-- Ping (seconds). Predict player position so block still lands on high ping.
+local function GetPingSec()
+    local ms = 0
+    pcall(function()
+        local n = Stats:FindFirstChild("Network")
+        local s = n and n:FindFirstChild("ServerStatsItem")
+        local d = s and s:FindFirstChild("Data Ping")
+        if d then ms = d:GetValue() end
+    end)
+    if not ms or ms <= 0 then
+        pcall(function() ms = (LocalPlayer:GetNetworkPing() or 0) * 1000 end)
+    end
+    if type(ms) ~= "number" or ms ~= ms or ms < 0 then ms = 0 end
+    if ms > 1000 then ms = 1000 end
+    return ms / 1000
+end
+
+-- Half-RTT prediction window (capped).
+local function GetPredictSec()
+    local half = GetPingSec() * 0.5
+    if half > 0.22 then half = 0.22 end
+    return half
+end
 
 -- Punch table defined early to avoid nil index in MonitorBlockSuccess
 local t17 = { AutoPunch = false, PunchAim = false, AimDistance = 50, TrackingEnabled = false }
@@ -124,94 +169,166 @@ local sound_blockstart = {
 -- ══════════════════════════════════════════════════════════════
 -- BOX HITBOX (from Jj1saken) – Auto Block is wired to this
 -- ══════════════════════════════════════════════════════════════
-local function v42(p6)
-    local Character = LocalPlayer.Character
-    if not Character then return false end
-    local QueryHitbox = Character:FindFirstChild("QueryHitbox") or Character:FindFirstChild("HumanoidRootPart")
-    if not QueryHitbox then return false end
-    local QueryHitbox2 = p6:FindFirstChild("QueryHitbox") or p6:FindFirstChild("HumanoidRootPart") or p6:FindFirstChild("RootPart")
-    if not QueryHitbox2 then return false end
-    local v46 = QueryHitbox2.CFrame * CFrame.new(0, 0, _G.HitboxOffset)
-    local v47 = _G.BaseHitboxSize * _G.HitboxScale
-    local overlapParams = OverlapParams.new()
-    overlapParams.FilterType = Enum.RaycastFilterType.Include
-    overlapParams.FilterDescendantsInstances = { QueryHitbox }
-    return #workspace:GetPartBoundsInBox(v46, v47, overlapParams) > 0
+-- Fast OBB check + velocity/ping prediction (no workspace query)
+local function v42(killerModel)
+    local char = LocalPlayer.Character
+    if not char then return false end
+    local myPart = char:FindFirstChild("QueryHitbox") or char:FindFirstChild("HumanoidRootPart")
+    if not myPart then return false end
+    local kPart = killerModel:FindFirstChild("QueryHitbox")
+        or killerModel:FindFirstChild("HumanoidRootPart")
+        or killerModel:FindFirstChild("RootPart")
+    if not kPart then return false end
+
+    local predict = GetPredictSec()
+    local vel = Vector3.zero
+    pcall(function()
+        vel = myPart.AssemblyLinearVelocity
+    end)
+    local predPos = myPart.Position + vel * predict
+
+    local boxCF = kPart.CFrame * CFrame.new(0, 0, GetBoxOffset())
+    local half = GetBoxSize() * 0.5
+    local lp = boxCF:PointToObjectSpace(predPos)
+    return math.abs(lp.X) <= half.X
+        and math.abs(lp.Y) <= half.Y
+        and math.abs(lp.Z) <= half.Z
 end
 
-local function v49(p7)
-    if not p7 or not p7.Parent then return end
+local function v42Now(killerModel)
+    local char = LocalPlayer.Character
+    if not char then return false end
+    local myPart = char:FindFirstChild("QueryHitbox") or char:FindFirstChild("HumanoidRootPart")
+    if not myPart then return false end
+    local kPart = killerModel:FindFirstChild("QueryHitbox")
+        or killerModel:FindFirstChild("HumanoidRootPart")
+        or killerModel:FindFirstChild("RootPart")
+    if not kPart then return false end
+    local boxCF = kPart.CFrame * CFrame.new(0, 0, GetBoxOffset())
+    local half = GetBoxSize() * 0.5
+    local lp = boxCF:PointToObjectSpace(myPart.Position)
+    return math.abs(lp.X) <= half.X
+        and math.abs(lp.Y) <= half.Y
+        and math.abs(lp.Z) <= half.Z
+end
+
+local BoxSessions = {}
+
+local function DestroyBoxSession(killer)
+    local s = BoxSessions[killer]
+    if not s then return end
+    BoxSessions[killer] = nil
+    if s.conn then pcall(function() s.conn:Disconnect() end) end
+    if s.part and s.part.Parent then pcall(function() s.part:Destroy() end) end
+end
+
+local function v49(killer)
+    if not killer or not killer.Parent then return end
     if KillerState.isKiller then return end
-    local QueryHitbox = p7:FindFirstChild("QueryHitbox") or p7:FindFirstChild("HumanoidRootPart") or p7:FindFirstChild("RootPart")
-    if not QueryHitbox then return end
-    local Part
-    if _G.ShowHitboxVisual then
-        Part = Instance.new("Part")
-        Part.Name = "AutoBlockHitbox_Frame"
-        Part.Transparency = _G.HitboxTransparency
-        Part.CanCollide = false
-        Part.CanTouch = false
-        Part.CanQuery = false
-        Part.CastShadow = false
-        Part.Anchored = false
-        Part.Size = _G.BaseHitboxSize * _G.HitboxScale
-        Part.Color = _G.HitboxColor
-        Part.Material = Enum.Material.ForceField
-        Part.CFrame = QueryHitbox.CFrame * CFrame.new(0, 0, _G.HitboxOffset)
-        Part.Parent = workspace
+    if not _G.AutoBlockEnabled then return end
 
-        local WeldConstraint = Instance.new("WeldConstraint")
-        WeldConstraint.Part0 = QueryHitbox
-        WeldConstraint.Part1 = Part
-        WeldConstraint.Parent = Part
+    local kPart = killer:FindFirstChild("QueryHitbox")
+        or killer:FindFirstChild("HumanoidRootPart")
+        or killer:FindFirstChild("RootPart")
+    if not kPart then return end
 
-        if _G.ShowOutline then
-            local SelectionBox = Instance.new("SelectionBox")
-            SelectionBox.Adornee = Part
-            SelectionBox.Color3 = _G.HitboxColor
-            SelectionBox.LineThickness = 0.01
-            SelectionBox.Transparency = 0.1
-            SelectionBox.Visible = true
-            SelectionBox.Parent = Part
+    local function doFire()
+        local delaySec = tonumber(_G.BlockDelay) or 0
+        if delaySec > 0 then
+            task.delay(delaySec, function()
+                if _G.AutoBlockEnabled then pcall(v26) end
+            end)
+        else
+            pcall(v26)
         end
     end
 
-    if not v42(p7) then
-        local now = tick()
-        local u55 = false
-        local connection
-        connection = RunService.RenderStepped:Connect(function()
-            if not (u55 or _G.HitboxDuration < tick() - now) then
-                if not Part or Part.Parent then
-                    if v42(p7) then
-                        u55 = true
-                        if _G.BlockDelay and _G.BlockDelay > 0 then
-                            task.wait(_G.BlockDelay)
-                        end
-                        v26()
-                        connection:Disconnect()
-                        if Part and Part.Parent then Part:Destroy() end
-                    end
-                    return
-                end
-            end
-            connection:Disconnect()
-            if Part and Part.Parent then Part:Destroy() end
-        end)
-        task.delay(_G.HitboxDuration, function()
-            if Part and Part.Parent then Part:Destroy() end
-        end)
+    -- Fast path: already inside (now or ping-predicted) → fire immediately
+    if v42Now(killer) or v42(killer) then
+        DestroyBoxSession(killer)
+        doFire()
+        if _G.ShowHitboxVisual then
+            local part = Instance.new("Part")
+            part.Name = "AutoBlockHitbox_Frame"
+            part.Transparency = tonumber(_G.HitboxTransparency) or 0.5
+            part.CanCollide = false
+            part.CanTouch = false
+            part.CanQuery = false
+            part.CastShadow = false
+            part.Anchored = true
+            part.Size = GetBoxSize()
+            part.Color = _G.HitboxColor or Color3.fromRGB(255, 255, 255)
+            part.Material = Enum.Material.ForceField
+            part.CFrame = kPart.CFrame * CFrame.new(0, 0, GetBoxOffset())
+            part.Parent = workspace
+            Debris:AddItem(part, 0.2)
+        end
         return
     end
 
-    if _G.BlockDelay and _G.BlockDelay > 0 then
-        task.wait(_G.BlockDelay)
+    DestroyBoxSession(killer)
+
+    local duration = tonumber(_G.HitboxDuration) or 1.5
+    local startT = tick()
+    local part = nil
+
+    if _G.ShowHitboxVisual then
+        part = Instance.new("Part")
+        part.Name = "AutoBlockHitbox_Frame"
+        part.Transparency = tonumber(_G.HitboxTransparency) or 0.5
+        part.CanCollide = false
+        part.CanTouch = false
+        part.CanQuery = false
+        part.CastShadow = false
+        part.Anchored = true
+        part.Size = GetBoxSize()
+        part.Color = _G.HitboxColor or Color3.fromRGB(255, 255, 255)
+        part.Material = Enum.Material.ForceField
+        part.CFrame = kPart.CFrame * CFrame.new(0, 0, GetBoxOffset())
+        part.Parent = workspace
+        if _G.ShowOutline then
+            local sb = Instance.new("SelectionBox")
+            sb.Adornee = part
+            sb.Color3 = part.Color
+            sb.LineThickness = 0.04
+            sb.Transparency = 0.1
+            sb.Visible = true
+            sb.Parent = part
+        end
     end
-    v26()
-    if Part then Debris:AddItem(Part, _G.HitboxDuration) end
+
+    local session = { part = part, conn = nil, fired = false }
+    BoxSessions[killer] = session
+
+    session.conn = RunService.RenderStepped:Connect(function()
+        if session.fired then return end
+        if not killer.Parent or (tick() - startT) >= duration then
+            DestroyBoxSession(killer)
+            return
+        end
+        local kp = killer:FindFirstChild("QueryHitbox")
+            or killer:FindFirstChild("HumanoidRootPart")
+            or killer:FindFirstChild("RootPart")
+        if part and part.Parent and kp then
+            part.Size = GetBoxSize()
+            part.CFrame = kp.CFrame * CFrame.new(0, 0, GetBoxOffset())
+        end
+        if v42Now(killer) or v42(killer) then
+            session.fired = true
+            doFire()
+            DestroyBoxSession(killer)
+        end
+    end)
+
+    task.delay(duration + 0.05, function()
+        DestroyBoxSession(killer)
+    end)
 end
 
 function ClearABHitboxSpam()
+    for k in pairs(BoxSessions) do
+        DestroyBoxSession(k)
+    end
     pcall(function()
         for _, o in ipairs(Workspace:GetChildren()) do
             if o:IsA("Part") and (o.Name == "AutoBlockHitbox_Frame" or o.Name == "AutoBlockHitbox_Green") then
@@ -333,7 +450,7 @@ function AttrHeartbeat()
                     if st.isBait then
                         st.isBait = false
                     else
-                        if now - AB.attrDebounce >= 0.02 then
+                        if now - AB.attrDebounce >= 0.01 then
                             AB.attrDebounce = now
                             -- Both modes are wired to the box (spawn + only fire if inside)
                             v49(k)
@@ -537,7 +654,7 @@ function OnKillerM1External(killer, sourceKind)
 
     local now = tick()
     local last = M1Ears.lastFire[killer] or 0
-    if now - last < 0.08 then return end
+    if now - last < 0.03 then return end
     M1Ears.lastFire[killer] = now
 
     -- Both modes: spawn box and only remote-fire when inside
@@ -607,7 +724,7 @@ local function M1Ears_ArmSound(snd)
         local curId = tostring(snd.SoundId):match("%d+") or id
         if not curId then return end
         local t = os.clock()
-        if t - lastStrike < 0.08 then return end
+        if t - lastStrike < 0.03 then return end
         lastStrike = t
         local km = M1Ears_ResolveKiller(snd)
         if not km then return end
@@ -1327,37 +1444,47 @@ TabBlock:CreateToggle({
 })
 TabBlock:CreateSlider({
     name = "Hitbox Scale", range = {0.5, 2.5}, increment = 0.05, value = 1,
-    callback = function(v) _G.HitboxScale = v end,
+    flag = "HitboxScale",
+    callback = function(v) _G.HitboxScale = tonumber(v) or 1 end,
 })
 TabBlock:CreateSlider({
     name = "Hitbox Offset", range = {-5, 5}, increment = 0.1, value = -1.4,
-    callback = function(v) _G.HitboxOffset = v end,
+    flag = "HitboxOffset",
+    callback = function(v) _G.HitboxOffset = tonumber(v) or -1.4 end,
 })
 TabBlock:CreateSlider({
     name = "Box Width (X)", range = {1, 20}, increment = 0.5, value = 4.5,
+    flag = "BoxSizeX",
     callback = function(v)
-        _G.BaseHitboxSize = Vector3.new(v, _G.BaseHitboxSize.Y, _G.BaseHitboxSize.Z)
+        _G.BoxSizeX = tonumber(v) or 4.5
+        SyncBaseHitboxSize()
     end,
 })
 TabBlock:CreateSlider({
     name = "Box Height (Y)", range = {1, 20}, increment = 0.5, value = 6,
+    flag = "BoxSizeY",
     callback = function(v)
-        _G.BaseHitboxSize = Vector3.new(_G.BaseHitboxSize.X, v, _G.BaseHitboxSize.Z)
+        _G.BoxSizeY = tonumber(v) or 6
+        SyncBaseHitboxSize()
     end,
 })
 TabBlock:CreateSlider({
     name = "Box Length (Z)", range = {1, 20}, increment = 0.5, value = 7.5,
+    flag = "BoxSizeZ",
     callback = function(v)
-        _G.BaseHitboxSize = Vector3.new(_G.BaseHitboxSize.X, _G.BaseHitboxSize.Y, v)
+        _G.BoxSizeZ = tonumber(v) or 7.5
+        SyncBaseHitboxSize()
     end,
 })
 TabBlock:CreateSlider({
     name = "Hitbox Duration", range = {0.3, 3}, increment = 0.1, value = 1.5,
-    callback = function(v) _G.HitboxDuration = v end,
+    flag = "HitboxDuration",
+    callback = function(v) _G.HitboxDuration = tonumber(v) or 1.5 end,
 })
 TabBlock:CreateSlider({
     name = "Block Delay", range = {0, 0.5}, increment = 0.01, value = 0,
-    callback = function(v) _G.BlockDelay = v end,
+    flag = "BlockDelay",
+    callback = function(v) _G.BlockDelay = tonumber(v) or 0 end,
 })
 
 TabBlock:CreateSection("Success Hitbox")
