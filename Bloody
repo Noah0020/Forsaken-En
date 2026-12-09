@@ -1,3 +1,6 @@
+-- Bloxysaken | Rayfield Gen 2
+-- made by Noah and Raven
+
 local Rayfield = loadstring(game:HttpGet("https://sirius.menu/gen2"))()
 
 local Players            = game:GetService("Players")
@@ -31,7 +34,6 @@ local Window = Rayfield:CreateWindow({
 -- ══════════════════════════════════════════════════════════════
 _G.BlockMode        = "Guest 1337"
 _G.AutoBlockEnabled = false
-_G.AutoBlockRange   = 15
 _G.ShowSuccessHitbox = true
 _G.ShowSuccessOutline = true
 _G.HitboxMultiplier  = 1
@@ -90,8 +92,7 @@ local t5  = { Enabled = false, Range = 30, Cooldown = 5 }
 local t11 = { Enabled = false, Range = 18, Cooldown = 5 }
 
 -- ══════════════════════════════════════════════════════════════
--- NEW AUTO BLOCK (attributes + block success monitor)
--- No facing / spin / wrong-target / wall checks
+-- FAST AUTO BLOCK (no range, no facing, no zone)
 -- ══════════════════════════════════════════════════════════════
 AB = { attrStates = {}, attrDebounce = 0 }
 _killerWindow = _killerWindow or {}
@@ -160,13 +161,8 @@ function ShowSuccessGreenHitbox()
     Debris:AddItem(hb, 0.45)
 end
 
-local function FireABBlock()
-    v26()
-end
-
 function FireAbilityByMode(skipSafety, forcedKiller)
-    -- Simplified: no facing, no spin, no wall checks.
-    FireABBlock()
+    v26()
 end
 
 function MonitorBlockSuccess(char)
@@ -188,61 +184,44 @@ function MonitorBlockSuccess(char)
     char.DescendantAdded:Connect(onDescAdded)
 end
 
+-- FAST: fire on every AbilityLastUsed increment, skip only bait setups.
+-- No range, no facing, no castLock, minimal 0.02s debounce just to avoid duplicate same-frame fires.
 function AttrHeartbeat()
     if not _G.AutoBlockEnabled or KillerState.isKiller then return end
     local kf = Workspace:FindFirstChild("Players") and Workspace.Players:FindFirstChild("Killers")
     if not kf then return end
-    local myChar = LocalPlayer.Character
-    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
-    if not myRoot then return end
-
+    local now = tick()
     for _, k in ipairs(kf:GetChildren()) do
         if k:IsA("Model") then
-            local kr = k:FindFirstChild("HumanoidRootPart")
-            if kr then
-                local alu = k:GetAttribute("AbilityLastUsed") or 0
-                local au  = k:GetAttribute("AbilitiesUsed") or 0
-                local st = AB.attrStates[k]
-                if st then
-                    local inc = alu > st.lastAbility
-                    if au > st.lastUsed then st.isBait = true end
-                    if inc then
-                        local n = tick()
-                        if st.castLockUntil and n < st.castLockUntil then
-                            st.lastAbility = alu; st.lastUsed = au
-                        else
-                            if st.isBait then
-                                st.isBait = false
-                            else
-                                st.castLockUntil = n + 0.1
-                                local dist = (myRoot.Position - kr.Position).Magnitude
-                                if dist <= _G.AutoBlockRange then
-                                    if n - AB.attrDebounce >= 0.08 then
-                                        AB.attrDebounce = n
-                                        FireAbilityByMode()
-                                    end
-                                end
-                                st.castLockUntil = 0
-                            end
-                            st.lastAbility = alu; st.lastUsed = au
-                        end
+            local alu = k:GetAttribute("AbilityLastUsed") or 0
+            local au  = k:GetAttribute("AbilitiesUsed") or 0
+            local st = AB.attrStates[k]
+            if not st then
+                AB.attrStates[k] = { lastAbility = alu, lastUsed = au, isBait = false }
+            else
+                if au > st.lastUsed then st.isBait = true end
+                if alu > st.lastAbility then
+                    if st.isBait then
+                        st.isBait = false
                     else
-                        st.lastAbility = alu; st.lastUsed = au
+                        if now - AB.attrDebounce >= 0.02 then
+                            AB.attrDebounce = now
+                            FireAbilityByMode()
+                        end
                     end
-                else
-                    AB.attrStates[k] = { lastAbility = alu, lastUsed = au, isBait = false, castLockUntil = 0 }
                 end
+                st.lastAbility = alu
+                st.lastUsed    = au
             end
         end
     end
 end
 
--- Monitor block success on spawn
 if LocalPlayer.Character then MonitorBlockSuccess(LocalPlayer.Character) end
 LocalPlayer.CharacterAdded:Connect(function(c) task.wait(0.15); MonitorBlockSuccess(c) end)
 
 -- ══════════════════════════════════════════════════════════════
--- M1 EARS (sound / animation detection feeds new AB)
+-- M1 EARS (sound / animation detection → fires fast AB)
 -- ══════════════════════════════════════════════════════════════
 M1Ears = {
     running = false, swingMap = {}, animMap = {}, soundConns = {}, animConns = {},
@@ -374,14 +353,9 @@ function OnKillerM1External(killer, sourceKind)
     if not _G.AutoBlockEnabled then return end
     local now = tick()
     local last = M1Ears.lastFire[killer] or 0
-    if now - last < 0.08 then return end
+    if now - last < 0.03 then return end
     M1Ears.lastFire[killer] = now
-
-    local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-    local kr = killer:FindFirstChild("HumanoidRootPart")
-    if myRoot and kr and (kr.Position - myRoot.Position).Magnitude <= _G.AutoBlockRange then
-        FireAbilityByMode(nil, killer)
-    end
+    FireAbilityByMode(nil, killer)
 end
 
 local function M1Ears_DisarmSound(snd)
@@ -430,7 +404,7 @@ local function M1Ears_ArmSound(snd)
         if not M1Ears.running or not DetectMode.anyNeedsSound() then return end
         local curId = tostring(snd.SoundId):match("%d+") or id
         if not (curId and M1Ears.swingMap[curId]) then return end
-        local t = os.clock(); if t - lastStrike < 0.08 then return end
+        local t = os.clock(); if t - lastStrike < 0.03 then return end
         lastStrike = t
         local km = M1Ears_ResolveKiller(snd)
         if km then OnKillerM1External(km, "Sound") end
@@ -569,7 +543,7 @@ task.spawn(function()
 end)
 
 -- ══════════════════════════════════════════════════════════════
--- NEW HDT (from ID, uses HDT.speed in dash)
+-- HDT (from reference script)
 -- ══════════════════════════════════════════════════════════════
 HDT = { enabled=false, speed=40, delay=0.05, duration=0.6, debounce=false, lastDamage=0 }
 HDT_BIND = "HDT_MoveBind"
@@ -694,7 +668,7 @@ if LocalPlayer.Character then HDT_TrackDMG(LocalPlayer.Character) end
 LocalPlayer.CharacterAdded:Connect(function(c) task.wait(0.5); HDT_TrackDMG(c) end)
 
 -- ══════════════════════════════════════════════════════════════
--- PUNCH SYSTEM (t17)
+-- PUNCH SYSTEM
 -- ══════════════════════════════════════════════════════════════
 local t17 = { AutoPunch = false, PunchAim = false, AimDistance = 50, TrackingEnabled = false }
 local t15 = {
@@ -1044,7 +1018,7 @@ local TabAnti    = Window:CreateTab({ name = "Anti",       icon = 0 })
 local TabMist    = Window:CreateTab({ name = "Mist",       icon = 0 })
 
 -- ══════════════════════════════════════════════════════════════
--- AUTO BLOCK TAB (new AB)
+-- AUTO BLOCK TAB (no zone / range slider)
 -- ══════════════════════════════════════════════════════════════
 TabBlock:CreateSection("Auto Block")
 TabBlock:CreateToggle({
@@ -1058,10 +1032,6 @@ TabBlock:CreateToggle({
 TabBlock:CreateDropdown({
     name = "Block Mode", options = { "Guest 1337", "007n7" }, value = "Guest 1337", multiSelect = false,
     callback = function(v) local c = type(v)=="table" and v[1] or v; if c then _G.BlockMode = c end end,
-})
-TabBlock:CreateSlider({
-    name = "Detection Range", range = {5, 45}, increment = 1, value = 15,
-    callback = function(v) _G.AutoBlockRange = v end,
 })
 
 TabBlock:CreateSection("Success Hitbox")
@@ -1306,7 +1276,7 @@ TabESP:CreateToggle({ name = "Limit Distance", flag = "LimitDistance", callback 
 TabESP:CreateSlider({ name = "Max Distance", range = {25, 600}, increment = 1, value = 150, callback = function(v) ESPSettings.maxDistance = v; updateObjectsESP() end })
 
 -- ══════════════════════════════════════════════════════════════
--- HDT TAB (new HDT)
+-- HDT TAB
 -- ══════════════════════════════════════════════════════════════
 TabHDT:CreateToggle({
     name = "Hitbox Dragging Tech", flag = "HDT",
@@ -1373,7 +1343,6 @@ TabKiller:CreateToggle({
 -- ══════════════════════════════════════════════════════════════
 -- AIMBOT TAB
 -- ══════════════════════════════════════════════════════════════
--- (GH_Aimbot code is identical to previous version — included below)
 local AimbotSettings = {
     GlobalAimbotEnabled     = false,
     GlobalAimbotMode        = "Character Lock",
@@ -1771,10 +1740,9 @@ do
 end
 
 -- ══════════════════════════════════════════════════════════════
--- HEARTBEAT (AB + tracking + lighting)
+-- HEARTBEAT (Auto Block + tracking + lighting)
 -- ══════════════════════════════════════════════════════════════
 RunService.Heartbeat:Connect(function()
-    -- New AB attribute watcher
     if _G.AutoBlockEnabled then pcall(AttrHeartbeat) end
 
     local char = LocalPlayer.Character
