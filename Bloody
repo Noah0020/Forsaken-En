@@ -21,12 +21,12 @@ local TextChatService    = game:GetService("TextChatService")
 -- WINDOW
 -- ══════════════════════════════════════════════════════════════
 local Window = Rayfield:CreateWindow({
-    name        = "Bloxysaken",
+    name        = "Glory Hub",
     subtitle    = "made by Noah and Raven",
-    theme       = "cobalt",
-    icon        = 121500979521570,
+    theme       = "ruby",
+    icon        = 126157520639972,
     sidebarLayout = true,
-    configuration = { autoSave = true, autoLoad = true, fileName = "Bloxysaken" },
+    configuration = { autoSave = true, autoLoad = true, fileName = "GloryHub" },
 })
 
 -- ══════════════════════════════════════════════════════════════
@@ -58,6 +58,10 @@ _G.HitboxColor      = Color3.fromRGB(255, 255, 255)
 _G.ShowHitboxVisual = true
 _G.HitboxDuration   = 1.5
 _G.BlockDelay       = 0
+_G.PingAdjustEnabled = true
+_G.PingStatus        = "Measuring..."
+_G.PingMs            = 0
+_G.PingTier          = "Good"
 
 local function SyncBaseHitboxSize()
     _G.BaseHitboxSize = Vector3.new(
@@ -77,9 +81,12 @@ local function GetBoxOffset()
     return tonumber(_G.HitboxOffset) or -1.4
 end
 
--- Live ping in seconds (follows YOUR connection every call — not a fixed preset)
+-- Live ping + tiered prediction (Good / Decent / Trash)
 local _pingSmooth = 0.05
-local function GetPingSec()
+local _pingHighSince = nil
+local _lastPingNotify = 0
+
+local function GetPingMsRaw()
     local ms = 0
     pcall(function()
         local n = Stats:FindFirstChild("Network")
@@ -91,17 +98,66 @@ local function GetPingSec()
         pcall(function() ms = (LocalPlayer:GetNetworkPing() or 0) * 1000 end)
     end
     if type(ms) ~= "number" or ms ~= ms or ms < 0 then ms = 0 end
-    -- hard sanity only (avoid NaN/inf), still tracks 0–800ms+ real ping
-    if ms > 800 then ms = 800 end
+    if ms > 1000 then ms = 1000 end
+    return ms
+end
+
+local function GetPingSec()
+    local ms = GetPingMsRaw()
     local sec = ms / 1000
-    -- smooth so it tracks your ping without jitter spikes
-    _pingSmooth = _pingSmooth + (sec - _pingSmooth) * 0.25
+    _pingSmooth = _pingSmooth + (sec - _pingSmooth) * 0.3
+    _G.PingMs = math.floor(_pingSmooth * 1000 + 0.5)
     return _pingSmooth
 end
 
--- Prediction window = half your RTT (adapts automatically as ping rises/falls)
+local function GetPingTier(ms)
+    ms = ms or _G.PingMs or 0
+    if ms <= 100 then return "Good", 0.45 end      -- 1–100
+    if ms <= 150 then return "Decent", 0.55 end    -- 100–150
+    if ms <= 400 then return "Trash", 0.70 end     -- 150–400
+    return "Critical", 0.80                        -- 400+
+end
+
+local function UpdatePingStatus()
+    local ms = math.floor(GetPingSec() * 1000 + 0.5)
+    _G.PingMs = ms
+    local tier, _ = GetPingTier(ms)
+    _G.PingTier = tier
+    if tier == "Good" then
+        _G.PingStatus = string.format("Good  |  %dms", ms)
+        _pingHighSince = nil
+    elseif tier == "Decent" then
+        _G.PingStatus = string.format("Decent  |  %dms", ms)
+        _pingHighSince = nil
+    elseif tier == "Trash" then
+        _G.PingStatus = string.format("Trash  |  %dms", ms)
+        _pingHighSince = nil
+    else
+        _G.PingStatus = string.format("Critical  |  %dms — switch server", ms)
+        if not _pingHighSince then _pingHighSince = tick() end
+        -- only notify if stays over 400 for ~8s and not recovering
+        if tick() - _pingHighSince >= 8 and tick() - _lastPingNotify > 20 then
+            _lastPingNotify = tick()
+            pcall(function()
+                Rayfield:Notify({
+                    title = "High Ping",
+                    content = "Ping is over 400 and not going down — switch server.",
+                    duration = 7,
+                    image = 126157520639972,
+                })
+            end)
+        end
+    end
+    return _G.PingStatus
+end
+
+-- Prediction window scales with YOUR tier (or 0 if Ping Adjust off)
 local function GetPredictSec()
-    return GetPingSec() * 0.5
+    if not _G.PingAdjustEnabled then return 0 end
+    local sec = GetPingSec()
+    local ms = math.floor(sec * 1000 + 0.5)
+    local _, factor = GetPingTier(ms)
+    return sec * factor
 end
 
 -- Punch table defined early to avoid nil index in MonitorBlockSuccess
@@ -181,21 +237,34 @@ local function GetKillerPredictedCFrame(kPart, killer)
     local look = kPart.CFrame.LookVector
     local hist = _killerLookHist[killer]
     local predLook = look
+    local sideShift = Vector3.zero
     if hist then
         local dt = now - hist.t
         if dt > 1e-4 and dt < 0.25 then
             local delta = look - hist.look
-            -- extrapolate look by half-RTT so turning killers don't lag the box
-            predLook = (look + delta * (GetPredictSec() / dt)).Unit
-            if predLook.Magnitude < 0.1 then predLook = look end
+            local predT = GetPredictSec()
+            predLook = (look + delta * (predT / dt))
+            if predLook.Magnitude > 0.05 then predLook = predLook.Unit else predLook = look end
+            -- Shift box slightly toward the side the killer is turning into
+            local from = Vector3.new(hist.look.X, 0, hist.look.Z)
+            local to = Vector3.new(look.X, 0, look.Z)
+            if from.Magnitude > 0.05 and to.Magnitude > 0.05 then
+                local crossY = from.Unit:Cross(to.Unit).Y
+                local rate = crossY / dt
+                local rightFlat = Vector3.new(look.Z, 0, -look.X)
+                if rightFlat.Magnitude > 0.05 then
+                    rightFlat = rightFlat.Unit
+                    local shift = math.clamp(rate * math.max(predT, 0.05) * 5, -2.5, 2.5)
+                    sideShift = rightFlat * shift
+                end
+            end
         end
     end
     _killerLookHist[killer] = { look = look, t = now }
     local pos = kPart.Position
     local vel = Vector3.zero
     pcall(function() vel = kPart.AssemblyLinearVelocity end)
-    local predPos = pos + vel * GetPredictSec()
-    -- build CFrame facing predicted look at predicted position
+    local predPos = pos + vel * GetPredictSec() + sideShift
     local right = predLook:Cross(Vector3.yAxis)
     if right.Magnitude < 0.05 then right = predLook:Cross(Vector3.xAxis) end
     right = right.Unit
@@ -530,9 +599,12 @@ local M1_ANIM_ROLES = { "Attack", "Slash", "SlashAir", "EnragedSlash", "Bite", "
 
 local function M1_IsNameLike(nm)
     nm = string.lower(tostring(nm or ""))
+    if nm == "" then return false end
     return nm:find("swing") or nm:find("slash") or nm:find("attack")
         or nm:find("bite") or nm:find("m1") or nm:find("smash")
-        or nm:find("chomp") or nm:find("windup")
+        or nm:find("chomp") or nm:find("windup") or nm:find("punch")
+        or nm:find("hit") or nm:find("strike") or nm:find("cleave")
+        or nm:find("claw") or nm:find("stab") or nm:find("swipe")
 end
 
 local function M1Ears_ResolveKiller(inst)
@@ -737,7 +809,7 @@ local function M1Ears_ArmSound(snd)
         return
     end
 
-    -- Opportunistic name learning (Names mode map only)
+    -- Resolve killer first (Names mode needs any sound under a killer)
     local km0 = M1Ears_ResolveKiller(snd)
     if km0 and M1_IsNameLike(snd.Name) then
         M1Ears.nameSwingMap[id] = km0.Name
@@ -745,22 +817,30 @@ local function M1Ears_ArmSound(snd)
 
     local isIdHit = M1Ears.idSwingMap[id] ~= nil
     local isNameHit = M1Ears.nameSwingMap[id] ~= nil
-    if not isIdHit and not isNameHit then return end
+    local namesMode = (_G.AutoBlockMode == "Names")
+    -- Names: arm every sound under a killer (check name on play). Ids maps unused here.
+    if namesMode then
+        if not km0 then return end
+    else
+        if not isIdHit and not isNameHit then return end
+    end
     if snd:GetAttribute("__SKID_M1_ARMED") then return end
     snd:SetAttribute("__SKID_M1_ARMED", true)
 
     local lastStrike = 0
     local function strike()
         if not M1Ears.running or not DetectMode.anyNeedsSound() then return end
+        if _G.AutoBlockMode ~= "Names" then return end
         local curId = tostring(snd.SoundId):match("%d+") or id
-        if not curId then return end
         local t = os.clock()
         if t - lastStrike < 0.03 then return end
         lastStrike = t
-        local km = M1Ears_ResolveKiller(snd)
+        local km = M1Ears_ResolveKiller(snd) or km0
         if not km then return end
-
-        if _G.AutoBlockMode == "Names" and (M1Ears.nameSwingMap[curId] or M1_IsNameLike(snd.Name)) then
+        local nm = snd.Name
+        local parentNm = snd.Parent and snd.Parent.Name or ""
+        if M1Ears.nameSwingMap[curId or ""] or M1_IsNameLike(nm) or M1_IsNameLike(parentNm) then
+            if curId then M1Ears.nameSwingMap[curId] = km.Name end
             OnKillerM1External(km, "Name")
         end
     end
@@ -985,7 +1065,8 @@ function HDT_Dash(km)
     local hrp = c:FindFirstChild("HumanoidRootPart"); local h = c:FindFirstChildOfClass("Humanoid")
     if not hrp or not h then return end
     local kr = km:FindFirstChild("HumanoidRootPart") or km.PrimaryPart; if not kr then return end
-    if (kr.Position - hrp.Position).Magnitude < 2.5 then return end
+    -- Too close to killer: do not activate HDT
+    if (kr.Position - hrp.Position).Magnitude <= 4 then return end
     HDT.debounce = true
     local oWS, oAR = h.WalkSpeed, h.AutoRotate
     h.WalkSpeed = HDT.speed; h.AutoRotate = true
@@ -1016,9 +1097,12 @@ end
 
 function HDT_OnAnim(track)
     if not HDT.enabled or HDT.debounce or KillerState.isKiller or tick() - HDT.lastDamage < 0.2 then return end
-    local id; pcall(function() id = tostring(track.Animation and track.Animation.AnimationId or ""):match("%d+") end)
+    local id = track and track.Animation and tostring(track.Animation.AnimationId):match("%d+")
     if not id or not HDT_ANIMS[id] then return end
     local k = HDT_NearestKiller(); if not k then return end
+    local my = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    local kr = k:FindFirstChild("HumanoidRootPart")
+    if my and kr and (kr.Position - my.Position).Magnitude <= 4 then return end
     if HDT.delay > 0 then task.delay(HDT.delay, function() if HDT.enabled and not HDT.debounce then HDT_Dash(k) end end)
     else HDT_Dash(k) end
 end
@@ -1454,14 +1538,21 @@ TabBlock:CreateDropdown({
     callback = function(v)
         local c = type(v) == "table" and v[1] or v
         if c == "Ids" or c == "Names" then
-            -- only one active at a time
             _G.AutoBlockMode = c
             AB.attrStates = {}
             M1Ears.lastFire = {}
             for k in pairs(BoxSessions) do DestroyBoxSession(k) end
-            -- Ids = attribute system (no ears). Names = sound-name ears.
+            -- clear armed flags so Names can re-arm all killer sounds
+            for snd, _ in pairs(M1Ears.soundConns) do
+                pcall(function()
+                    if snd then snd:SetAttribute("__SKID_M1_ARMED", nil) end
+                end)
+            end
             pcall(SyncM1Ears)
-            if c == "Names" then pcall(M1Ears_Scan) end
+            if c == "Names" and _G.AutoBlockEnabled then
+                pcall(M1Ears_Scan)
+                pcall(StartM1Ears)
+            end
         end
     end,
 })
@@ -1469,6 +1560,37 @@ TabBlock:CreateDropdown({
     name = "Block Ability", options = { "Guest 1337", "007n7" }, value = "Guest 1337", multiSelect = false,
     callback = function(v) local c = type(v)=="table" and v[1] or v; if c then _G.BlockMode = c end end,
 })
+
+TabBlock:CreateToggle({
+    name = "Ping Adjust (Prediction)",
+    flag = "PingAdjust",
+    value = true,
+    callback = function(v)
+        _G.PingAdjustEnabled = v and true or false
+        UpdatePingStatus()
+    end,
+})
+local PingStatusParagraph = TabBlock:CreateParagraph({
+    name = "Ping Status",
+    content = "Measuring...",
+})
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        local text = UpdatePingStatus()
+        pcall(function()
+            if PingStatusParagraph then
+                if type(PingStatusParagraph.Set) == "function" then
+                    PingStatusParagraph:Set(text)
+                elseif type(PingStatusParagraph.SetContent) == "function" then
+                    PingStatusParagraph:SetContent(text)
+                elseif PingStatusParagraph.Content then
+                    PingStatusParagraph.Content = text
+                end
+            end
+        end)
+    end
+end)
 
 TabBlock:CreateSection("Box Hitbox")
 TabBlock:CreateToggle({
@@ -2324,8 +2446,8 @@ end
 -- NOTIFY
 -- ══════════════════════════════════════════════════════════════
 Rayfield:Notify({
-    title = "Bloxysaken Loaded",
+    title = "Glory Hub Loaded",
     content = "made by Noah and Raven",
     duration = 5,
-    image = 121500979521570,
+    image = 126157520639972,
 })
