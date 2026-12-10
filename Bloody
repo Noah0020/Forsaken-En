@@ -34,7 +34,7 @@ local Window = Rayfield:CreateWindow({
 -- ══════════════════════════════════════════════════════════════
 _G.BlockMode        = "Guest 1337"
 _G.AutoBlockEnabled = false
-_G.AutoBlockMode    = "Ids"  -- "Ids" | "Attribute" (only one active; both wired to Box)
+_G.AutoBlockMode    = "Ids"  -- "Ids" | "Names" (only one active; both wired to Box)
 _G.ShowSuccessHitbox = true
 _G.ShowSuccessOutline = true
 _G.ShowOutline         = true
@@ -171,13 +171,294 @@ local t17 = { AutoPunch = false, PunchAim = false, AimDistance = 50, TrackingEna
 
 local INSTANCE_ALIVE = true
 local KillerState    = { isKiller = false }
+
+local v42, v42Now, v49 -- forward decls (defined with box system below)
+
+-- ══════════════════════════════════════════════════════════════
+-- AUTO BLOCK DETECTION
+-- Ids  = hardcoded AttackSounds + AttackAnimations
+-- Names = ability-name filter + config-scanned matching assets
+-- Both always fire through v49 (box)
+-- ══════════════════════════════════════════════════════════════
+
+local function IdSet(list)
+    local t = {}
+    for _, id in ipairs(list) do
+        id = tostring(id):match("%d+") or tostring(id)
+        t[id] = true
+        t["rbxassetid://"..id] = true
+    end
+    return t
+end
+
+local AttackSounds = IdSet({
+    "100600301396617","101199185291628","101553872555606","101698569375359","104910828105172",
+    "105204810054381","105207247877248","105516183226360","105840448036441","106836941416453",
+    "107345261604889","107401225947000","108360420637223","108610718831698","108651070773439",
+    "108907358619313","109348678063422","109570290393196","111295935549452","112809109188560",
+    "113413858159336","114481520550129","115026634746636","115343460993527","115678417928765",
+    "116468089135195","116581754553533","117173212095661","117231507259853","118562842802948",
+    "119583605486352","119664480754070","119942598489800","120749612844426","121853342688333",
+    "121954639447247","12222208","12222216","122398404613193","123835423223220",
+    "123923371062204","124234993291213","124903763333174","125213046326879","126469686116453",
+    "127557531826290","128195973631079","128367348686124","128856426573270","131123355704017",
+    "132160759837000","132581672170205","133709029886490","134720314512566","135256560060972",
+    "135319730390518","136323728355613","137809737339569","138047522440301","139996647355899",
+    "140242176732868","18511965048","70626755789950","70739368096233","71805956520207",
+    "72085713525541","73662192846371","74809026448465","74842815979546","75330693422988",
+    "77649238882198","79391273191671","79612713897495","79980897195554","80516583309685",
+    "82221759983649","82843272472677","84307400688050","85853080745515","86174610237192",
+    "86506028049034","88589682639517","89004992452376","92869747208256","93299090238530",
+    "94273783714662","94317217837143","94632255644411","95079963655241","95863147467940",
+    "96117920303138","96594507550917","98111231282218","98675142200448","98733709078792",
+    "98742773509325","98866992038428","99215225043220","99856718263455","99918466107008"
+})
+
+local AttackAnimations = IdSet({
+    "87259391926321","140703210927645","136007065400978","129843313690921",
+    "86709774283672","108807732150251","138040001965654","86096387000557",
+    "96959123077498","72722244508749","100725497418533","89448354637442",
+    "114159864966636","128647082364719","111415926592375","144729402831182",
+    "149382754027381","152406193748293","155783209463712","158934728164927",
+    "161204837592841","164527384912036","167849203748192","170284936182745",
+    "173562849103728","176849203718492","179284736192845","182563748192037",
+    "185849273618492","188284736192845","191562849103728","137294836274819",
+    "139572948362741","142851739482716","146129483729104","149407362817394",
+    "152685274910382","155963182749103","159241073628471","162518947361928",
+    "165796836274819","169074729103728","172352618294736","175630507382641",
+    "178908396471532","182186285362741","185464174273819","188742063182736",
+    "192019952091647","195297840982736","198575729873641","102228729296384",
+    "140242176732868","112809109188560","136323728355613","115026634746636",
+    "84116622032112","108907358619313","127793641088496","86174610237192",
+    "95079963655241","101199185291628","119942598489800","84307400688050",
+    "113037804008732","105200830849301","75330693422988","82221759983649",
+    "81702359653578","108610718831698","112395455254818","109431876587852",
+    "109348678063422","85853080745515","98733709078792","105840448036441",
+    "114742322778642","105415540898010","106300477136129","80516583309685",
+    "116581754553533","71834552297085","119583605486352","117173212095661",
+    "104910828105172","79980897195554","116527305931161","131406927389838",
+    "94317217837143","121954639447247","128856426573270","131123355704017",
+    "107444859834748","133709029886490","183948573829104","184857362910485",
+    "185766251091826","186675140182207","187584039273648","188492928364089",
+    "189401817455420","190310706546861","191219595638202","192128484729543"
+})
+
+_G.BlockAbilityNames = {
+    "PERFORATING","LACERATE","EVISCERATE","CARVING SLASH","STAB","TAG","SLASH","ENRAGED SLASH",
+    "SWING","BITE","SMASH","ATTACK","M1","CHOMP","WINDUP",
+}
+local BLOCK_NAMES_LOWER = {}
+for _, name in ipairs(_G.BlockAbilityNames) do BLOCK_NAMES_LOWER[name:lower()] = true end
+
+local function nameMatchesBlock(raw)
+    if type(raw) ~= "string" or raw == "" then return false end
+    local name = raw:lower()
+    for blockName in pairs(BLOCK_NAMES_LOWER) do
+        if name:find(blockName, 1, true) then return true end
+    end
+    return false
+end
+
+local BLOCK_ANIM_IDS, BLOCK_SOUND_IDS = {}, {}
+local function extractAssetIds(value, output, depth)
+    depth = depth or 0
+    if depth > 8 or value == nil then return end
+    local vt = typeof(value)
+    if vt == "Instance" then
+        if value:IsA("Animation") then
+            local id = tostring(value.AnimationId):match("%d+"); if id then output[id] = true end
+        elseif value:IsA("Sound") then
+            local id = tostring(value.SoundId):match("%d+"); if id then output[id] = true end
+        end
+    elseif type(value) == "string" or type(value) == "number" then
+        local id = tostring(value):match("%d+"); if id then output[id] = true end
+    elseif type(value) == "table" then
+        for _, child in pairs(value) do extractAssetIds(child, output, depth + 1) end
+    end
+end
+local function collectNamedAssets(container, output, depth)
+    depth = depth or 0
+    if type(container) ~= "table" or depth > 6 then return end
+    for name, value in pairs(container) do
+        if type(name) == "string" then
+            if nameMatchesBlock(name) then extractAssetIds(value, output, 0)
+            elseif type(value) == "table" then collectNamedAssets(value, output, depth + 1) end
+        end
+    end
+end
+local function collectBlockAssets(config)
+    if type(config) ~= "table" then return end
+    if type(config.Animations) == "table" then collectNamedAssets(config.Animations, BLOCK_ANIM_IDS) end
+    for _, field in ipairs({"Sounds","Sound","SFX","Sfx","SoundEffects","SoundIds"}) do
+        if type(config[field]) == "table" then collectNamedAssets(config[field], BLOCK_SOUND_IDS) end
+    end
+end
+local function scanKillerFolder(folder)
+    if not folder then return end
+    for _, d in ipairs(folder:GetDescendants()) do
+        if d:IsA("ModuleScript") and (d.Name == "Config" or d.Name == "Behavior") then
+            local ok, config = pcall(require, d)
+            if ok and type(config) == "table" then collectBlockAssets(config) end
+        end
+    end
+end
+local function scanAllKillerAssets()
+    table.clear(BLOCK_ANIM_IDS); table.clear(BLOCK_SOUND_IDS)
+    local assets = ReplicatedStorage:FindFirstChild("Assets")
+    if not assets then return end
+    scanKillerFolder(assets:FindFirstChild("Killers"))
+    local skins = assets:FindFirstChild("Skins")
+    local ks = skins and skins:FindFirstChild("Killers")
+    if ks then scanKillerFolder(ks) end
+end
+task.defer(scanAllKillerAssets)
+
+local blockDebounces = setmetatable({}, { __mode = "k" })
+local function triggerAB(killer, source)
+    if not killer or not killer.Parent then return end
+    if not _G.AutoBlockEnabled or KillerState.isKiller then return end
+    local now = os.clock()
+    blockDebounces[killer] = blockDebounces[killer] or {}
+    local last = blockDebounces[killer][source] or 0
+    if now - last < 0.08 then return end
+    blockDebounces[killer][source] = now
+    pcall(v49, killer)
+end
+
 local DetectMode = {
-    -- Modes are attribute-driven only (Ids / Attribute); no sound-name path
-    anyNeedsSound = function() return false end,
-    anyNeedsAnim  = function() return false end,
-    anyExternal   = function() return false end,
+    anyNeedsSound = function() return _G.AutoBlockEnabled end,
+    anyNeedsAnim  = function() return _G.AutoBlockEnabled end,
+    anyExternal   = function() return _G.AutoBlockEnabled end,
     allows        = function(_, _) return true end,
 }
+
+-- Hooked killers for Ids + Names detection
+local ABDetect = { running = false, hooked = {}, folderConn = nil, scanConn = nil }
+
+local function ab_unhook(killer)
+    local data = ABDetect.hooked[killer]
+    if not data then return end
+    for _, c in ipairs(data.conns) do pcall(function() c:Disconnect() end) end
+    ABDetect.hooked[killer] = nil
+end
+
+local function ab_hookKiller(killer)
+    if not killer or not killer:IsA("Model") then return end
+    if ABDetect.hooked[killer] then return end
+    local data = { conns = {}, sounds = setmetatable({}, {__mode="k"}), animator = nil }
+    ABDetect.hooked[killer] = data
+    local function add(c) data.conns[#data.conns+1] = c; return c end
+
+    local function hookAnimator()
+        local hum = killer:FindFirstChildOfClass("Humanoid"); if not hum then return end
+        local an = hum:FindFirstChildOfClass("Animator") or hum:FindFirstChild("Animator"); if not an then return end
+        if data.animator == an then return end
+        data.animator = an
+        add(an.AnimationPlayed:Connect(function(track)
+            if not _G.AutoBlockEnabled or KillerState.isKiller then return end
+            local id = track and track.Animation and tostring(track.Animation.AnimationId):match("%d+")
+            if not id then return end
+            local mode = _G.AutoBlockMode
+            if mode == "Ids" and AttackAnimations[id] then
+                triggerAB(killer, "AnimId")
+            elseif mode == "Names" and BLOCK_ANIM_IDS[id] then
+                triggerAB(killer, "AnimName")
+            end
+        end))
+    end
+    hookAnimator()
+    add(killer.DescendantAdded:Connect(function(d)
+        if d:IsA("Humanoid") or d:IsA("Animator") then task.defer(hookAnimator)
+        elseif d:IsA("Sound") then task.defer(function()
+            if data.sounds[d] then return end
+            data.sounds[d] = true
+            local function check()
+                if not _G.AutoBlockEnabled or KillerState.isKiller then return end
+                local id = tostring(d.SoundId):match("%d+"); if not id then return end
+                local mode = _G.AutoBlockMode
+                if mode == "Ids" and AttackSounds[id] then triggerAB(killer, "SoundId")
+                elseif mode == "Names" and (BLOCK_SOUND_IDS[id] or nameMatchesBlock(d.Name)) then triggerAB(killer, "SoundName")
+                end
+            end
+            add(d.Played:Connect(check))
+            add(d:GetPropertyChangedSignal("IsPlaying"):Connect(function() if d.IsPlaying then check() end end))
+            if d.IsPlaying then task.defer(check) end
+        end) end
+    end))
+    for _, d in ipairs(killer:GetDescendants()) do
+        if d:IsA("Sound") then
+            data.sounds[d] = true
+            local function check()
+                if not _G.AutoBlockEnabled or KillerState.isKiller then return end
+                local id = tostring(d.SoundId):match("%d+"); if not id then return end
+                local mode = _G.AutoBlockMode
+                if mode == "Ids" and AttackSounds[id] then triggerAB(killer, "SoundId")
+                elseif mode == "Names" and (BLOCK_SOUND_IDS[id] or nameMatchesBlock(d.Name)) then triggerAB(killer, "SoundName")
+                end
+            end
+            add(d.Played:Connect(check))
+            add(d:GetPropertyChangedSignal("IsPlaying"):Connect(function() if d.IsPlaying then check() end end))
+        end
+    end
+    -- Names: ability attribute name changes
+    for _, attr in ipairs({"AbilityName","LastAbility","CurrentAbility","LastAbilityName","AbilityUsed","Ability","CurrentAttack"}) do
+        add(killer:GetAttributeChangedSignal(attr):Connect(function()
+            if _G.AutoBlockMode ~= "Names" or not _G.AutoBlockEnabled then return end
+            local val = killer:GetAttribute(attr)
+            if type(val) == "string" and nameMatchesBlock(val) then triggerAB(killer, "AbilityName") end
+        end))
+    end
+    add(killer.AncestryChanged:Connect(function(_, p) if not p then ab_unhook(killer) end end))
+end
+
+function StartABDetect()
+    if ABDetect.running then return end
+    ABDetect.running = true
+    pcall(scanAllKillerAssets)
+    local function mount(kf)
+        if not kf then return end
+        for _, k in ipairs(kf:GetChildren()) do if k:IsA("Model") then ab_hookKiller(k) end end
+        if ABDetect.folderConn then pcall(function() ABDetect.folderConn:Disconnect() end) end
+        ABDetect.folderConn = kf.ChildAdded:Connect(function(ch)
+            task.wait(0.1)
+            if ABDetect.running and ch:IsA("Model") then ab_hookKiller(ch) end
+        end)
+    end
+    local pf = Workspace:FindFirstChild("Players")
+    local kf = pf and pf:FindFirstChild("Killers")
+    if kf then mount(kf) end
+    if pf then
+        ABDetect.pfConn = pf.ChildAdded:Connect(function(c)
+            if c.Name == "Killers" then task.defer(function() if ABDetect.running then mount(c) end end) end
+        end)
+    end
+    -- light rescan of assets periodically (not every frame)
+    ABDetect.scanConn = task.spawn(function()
+        while ABDetect.running do
+            task.wait(8)
+            if ABDetect.running and _G.AutoBlockMode == "Names" then pcall(scanAllKillerAssets) end
+        end
+    end)
+end
+
+function StopABDetect()
+    if not ABDetect.running then return end
+    ABDetect.running = false
+    if ABDetect.folderConn then pcall(function() ABDetect.folderConn:Disconnect() end); ABDetect.folderConn = nil end
+    for k, data in pairs(ABDetect.hooked) do
+        if type(k) == "userdata" or (type(k) == "table") then
+            -- skip connection entries wrongly stored
+        end
+        if typeof(k) == "Instance" then ab_unhook(k) end
+    end
+    ABDetect.hooked = {}
+end
+
+function SyncABDetect()
+    if _G.AutoBlockEnabled then StartABDetect() else StopABDetect() end
+end
+
+
 
 -- ══════════════════════════════════════════════════════════════
 -- REMOTE HELPERS
@@ -259,7 +540,7 @@ local function GetKillerPredictedCFrame(kPart, killer)
                 predLook = blended.Unit
             end
         end
-        -- Soft side shift toward turn direction (capped small so it stays stable)
+        -- Rapid side shift toward turn direction when killer spins
         local from = Vector3.new(hist.look.X, 0, hist.look.Z)
         local to = Vector3.new(look.X, 0, look.Z)
         if from.Magnitude > 0.05 and to.Magnitude > 0.05 then
@@ -268,12 +549,14 @@ local function GetKillerPredictedCFrame(kPart, killer)
             local rightFlat = Vector3.new(look.Z, 0, -look.X)
             if rightFlat.Magnitude > 0.05 then
                 rightFlat = rightFlat.Unit
-                local shift = math.clamp(rate * math.max(GetPredictSec(), 0.03) * 2.2, -1.2, 1.2)
-                -- smooth previous side shift if any
+                local shift = math.clamp(rate * math.max(GetPredictSec(), 0.04) * 4.5, -2.8, 2.8)
                 local prev = hist.side or Vector3.zero
-                sideShift = prev:Lerp(rightFlat * shift, 0.35)
+                sideShift = prev:Lerp(rightFlat * shift, 0.65)
             end
         end
+        -- Prefer current look strongly so box snaps with turns
+        predLook = look:Lerp(predLook, 0.25)
+        if predLook.Magnitude > 0.05 then predLook = predLook.Unit end
     end
     _killerLookHist[killer] = { look = look, t = now, side = sideShift }
     local pos = kPart.Position
@@ -292,7 +575,7 @@ local function PointInBox(worldPos, boxCF, half)
     return math.abs(lp.X) <= half.X and math.abs(lp.Y) <= half.Y and math.abs(lp.Z) <= half.Z
 end
 
-local function v42(killerModel)
+function v42(killerModel)
     local char = LocalPlayer.Character
     if not char then return false end
     local myPart = char:FindFirstChild("QueryHitbox") or char:FindFirstChild("HumanoidRootPart")
@@ -312,7 +595,7 @@ local function v42(killerModel)
     return PointInBox(predMe, boxCF, half) or PointInBox(myPart.Position, boxCF, half)
 end
 
-local function v42Now(killerModel)
+function v42Now(killerModel)
     local char = LocalPlayer.Character
     if not char then return false end
     local myPart = char:FindFirstChild("QueryHitbox") or char:FindFirstChild("HumanoidRootPart")
@@ -337,7 +620,7 @@ local function DestroyBoxSession(killer)
 end
 
 -- Jj1-style box: spawn on detect, fire only when inside (current or ping-predicted)
-local function v49(killer)
+function v49(killer)
     if not killer or not killer.Parent then return end
     if KillerState.isKiller then return end
     if not _G.AutoBlockEnabled then return end
@@ -548,30 +831,13 @@ end
 -- FAST: fire on every AbilityLastUsed increment, skip only bait setups.
 -- No range, no facing, no castLock, minimal 0.02s debounce just to avoid duplicate same-frame fires.
 function AttrHeartbeat()
+    -- Secondary: AbilityLastUsed still routes through box for both modes (covers missed sound/anim)
     if not _G.AutoBlockEnabled or KillerState.isKiller then return end
     local mode = _G.AutoBlockMode
-    if mode ~= "Ids" and mode ~= "Attribute" then return end
-
+    if mode ~= "Ids" and mode ~= "Names" then return end
     local kf = Workspace:FindFirstChild("Players") and Workspace.Players:FindFirstChild("Killers")
     if not kf then return end
-    local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
     local now = tick()
-
-    -- Ids window: after an ability, keep checking box for a short time (no facing)
-    for k, expiry in pairs(_killerWindow) do
-        if not k or not k.Parent or now > expiry then
-            _killerWindow[k] = nil
-        elseif mode == "Ids" then
-            if v42Now(k) or v42(k) then
-                if now - AB.attrDebounce >= 0.01 then
-                    AB.attrDebounce = now
-                    v49(k)
-                end
-                _killerWindow[k] = nil
-            end
-        end
-    end
-
     for _, k in ipairs(kf:GetChildren()) do
         if k:IsA("Model") then
             local alu = k:GetAttribute("AbilityLastUsed") or 0
@@ -583,36 +849,28 @@ function AttrHeartbeat()
                 local abilityInc = alu > st.lastAbility
                 if au > st.lastUsed then st.isBait = true end
                 if abilityInc then
-                    if st.castLockUntil and now < st.castLockUntil then
-                        st.lastAbility = alu
-                        st.lastUsed = au
-                    else
+                    if not (st.castLockUntil and now < st.castLockUntil) then
                         if st.isBait then
                             st.isBait = false
                         else
                             st.castLockUntil = now + 0.08
-                            if now - AB.attrDebounce >= 0.01 then
+                            if now - AB.attrDebounce >= 0.02 then
                                 AB.attrDebounce = now
-                                if mode == "Attribute" then
-                                    -- Jj1: always spawn box, fire only when inside
+                                -- only fire attr path for Names when ability name matches, or always for Ids as backup
+                                if mode == "Ids" then
                                     v49(k)
                                 else
-                                    -- Ids: no facing. If already in box → fire via box; else open short window
-                                    if v42Now(k) or v42(k) then
+                                    local nm = k:GetAttribute("AbilityName") or k:GetAttribute("LastAbility") or k:GetAttribute("CurrentAbility")
+                                    if type(nm) == "string" and nameMatchesBlock(nm) then
                                         v49(k)
-                                    else
-                                        _killerWindow[k] = now + 0.35
-                                        v49(k) -- still show box / wait inside
                                     end
                                 end
                             end
                         end
-                        st.lastAbility = alu
-                        st.lastUsed = au
                     end
+                    st.lastAbility = alu; st.lastUsed = au
                 else
-                    st.lastAbility = alu
-                    st.lastUsed = au
+                    st.lastAbility = alu; st.lastUsed = au
                 end
             end
         end
@@ -1519,17 +1777,61 @@ local t7 = {
 }
 local t8, t12 = {}, {}
 for k in pairs(t6) do t8[k] = "Shedletsky"; t12[k] = "Shedletsky" end
-for _, v in ipairs(t7) do t8["rbxassetid://"..v] = "Guest" end
+for _, v in ipairs(t7) do
+    local key = "rbxassetid://"..v
+    t8[key] = "Guest"
+    t12[key] = "Guest" -- Raging Pace also needs Guest sound ids
+end
 local t9, t10, t13, t14 = {}, {}, {}, {}
 local u123 = false
 local function v124()
-    if u123 then return end; u123 = true
+    if u123 then return end
+    u123 = true
     task.spawn(function()
         local now = tick()
-        while tick() - now < 3 and t5.Enabled do v110(); task.wait(0.05) end
+        while tick() - now < 3 and t5.Enabled do
+            v110()
+            task.wait(0.05)
+        end
         u123 = false
     end)
 end
+
+-- Missing processor: actually fire 404 / Raging when tracked sounds are active
+RunService.Heartbeat:Connect(function()
+    local myHrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    if not myHrp then return end
+    if t5.Enabled then
+        local bestS, bestV, bestD = nil, nil, math.huge
+        for s, v in pairs(t9) do
+            if not (s and s.Parent and s.Playing and v.attackerHrp and v.attackerHrp.Parent) then
+                t9[s] = nil
+            else
+                local d = (v.attackerHrp.Position - myHrp.Position).Magnitude
+                if d < bestD then bestD, bestS, bestV = d, s, v end
+            end
+        end
+        if bestV and (not t10[bestS] or tick() - t10[bestS] >= (t5.Cooldown or 5)) then
+            t10[bestS] = tick()
+            v124()
+        end
+    end
+    if t11.Enabled then
+        local bestS, bestV, bestD = nil, nil, math.huge
+        for s, v in pairs(t13) do
+            if not (s and s.Parent and s.Playing and v.attackerHrp and v.attackerHrp.Parent) then
+                t13[s] = nil
+            else
+                local d = (v.attackerHrp.Position - myHrp.Position).Magnitude
+                if d < bestD then bestD, bestS, bestV = d, s, v end
+            end
+        end
+        if bestV and (not t14[bestS] or tick() - t14[bestS] >= (t11.Cooldown or 5)) then
+            t14[bestS] = tick()
+            v112()
+        end
+    end
+end)
 local function getSoundPartPos(s)
     local p = s.Parent
     if p and p:IsA("BasePart") then return p.Position, p
@@ -1540,19 +1842,35 @@ local function hookSound(s)
     if not s:IsA("Sound") or s:GetAttribute("JJ1block_Hooked") then return end
     s:SetAttribute("JJ1block_Hooked", true)
     local function onPlay()
-        local m = tostring(s.SoundId):match("%d+"); if not m then return end
+        local m = tostring(s.SoundId):match("%d+")
+        if not m then return end
         local key = "rbxassetid://"..m
-        local pos, part = getSoundPartPos(s); if not pos or not part then return end
-        local model = part:FindFirstAncestorOfClass("Model"); if not model or Players:GetPlayerFromCharacter(model) == LocalPlayer then return end
+        local pos, part = getSoundPartPos(s)
+        if not pos or not part then return end
+        local model = part:FindFirstAncestorOfClass("Model")
+        if not model or Players:GetPlayerFromCharacter(model) == LocalPlayer then return end
         local kr = model:FindFirstChild("HumanoidRootPart")
         local mr = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
         if not kr or not mr then return end
         local d = (pos - mr.Position).Magnitude
-        if t5.Enabled and t8[key] and d <= t5.Range then t9[s] = { attackerHrp = kr } end
-        if t11.Enabled and t12[key] and d <= t11.Range then t13[s] = { attackerHrp = kr } end
+        -- match full key or bare id
+        local hit404 = t8[key] or t8[m]
+        local hitRage = t12[key] or t12[m]
+        if t5.Enabled and hit404 and d <= (t5.Range or 30) then
+            t9[s] = { attackerHrp = kr }
+        end
+        if t11.Enabled and hitRage and d <= (t11.Range or 18) then
+            t13[s] = { attackerHrp = kr }
+        end
     end
     s.Played:Connect(onPlay)
-    s:GetPropertyChangedSignal("Playing"):Connect(function() if not s.Playing then t9[s]=nil; t13[s]=nil end end)
+    s:GetPropertyChangedSignal("IsPlaying"):Connect(function()
+        if s.IsPlaying then onPlay() else t9[s]=nil; t13[s]=nil end
+    end)
+    s:GetPropertyChangedSignal("Playing"):Connect(function()
+        if not s.Playing then t9[s]=nil; t13[s]=nil end
+    end)
+    if s.IsPlaying or s.Playing then task.defer(onPlay) end
 end
 for _, d in ipairs(workspace:GetDescendants()) do hookSound(d) end
 workspace.DescendantAdded:Connect(hookSound)
@@ -1579,28 +1897,26 @@ TabBlock:CreateToggle({
     callback = function(v)
         _G.AutoBlockEnabled = v
         AB.attrStates = {}
-        for k in pairs(_killerWindow) do _killerWindow[k] = nil end
         if not v then
             for k in pairs(BoxSessions) do DestroyBoxSession(k) end
-            pcall(StopM1Ears)
         end
+        pcall(SyncABDetect)
     end,
 })
 TabBlock:CreateDropdown({
     name = "Auto Block Mode",
-    options = { "Ids", "Attribute" },
+    options = { "Ids", "Names" },
     value = "Ids",
     multiSelect = false,
     flag = "AutoBlockMode",
     callback = function(v)
         local c = type(v) == "table" and v[1] or v
-        if c == "Ids" or c == "Attribute" then
-            -- only one mode active
+        if c == "Ids" or c == "Names" then
             _G.AutoBlockMode = c
             AB.attrStates = {}
-            for k in pairs(_killerWindow) do _killerWindow[k] = nil end
             for k in pairs(BoxSessions) do DestroyBoxSession(k) end
-            pcall(StopM1Ears)
+            if c == "Names" then pcall(scanAllKillerAssets) end
+            pcall(SyncABDetect)
         end
     end,
 })
@@ -1928,9 +2244,24 @@ TabHDT:CreateSlider({ name = "Duration",       range = {0.1, 2}, increment = 0.0
 -- KILLER TAB
 -- ══════════════════════════════════════════════════════════════
 TabKiller:CreateSection("Killer Abilities")
-TabKiller:CreateToggle({ name = "Auto 404 Error", flag = "Auto404", callback = function(v) t5.Enabled = v end })
+TabKiller:CreateDropdown({
+    name = "Select Auto Abilities",
+    options = { "Auto 404 Error", "Auto Raging Pace" },
+    value = {},
+    multiSelect = true,
+    flag = "KillerAutoAbilities",
+    callback = function(v)
+        local set = {}
+        if type(v) == "table" then
+            for _, o in ipairs(v) do set[tostring(o)] = true end
+        elseif type(v) == "string" then
+            set[v] = true
+        end
+        t5.Enabled = set["Auto 404 Error"] == true
+        t11.Enabled = set["Auto Raging Pace"] == true
+    end,
+})
 TabKiller:CreateSlider({ name = "404 Range", range = {5, 60}, increment = 1, value = 30, callback = function(v) t5.Range = v end })
-TabKiller:CreateToggle({ name = "Auto Raging Pace", flag = "AutoRagingPace", callback = function(v) t11.Enabled = v end })
 TabKiller:CreateSlider({ name = "Raging Range", range = {5, 45}, increment = 1, value = 18, callback = function(v) t11.Range = v end })
 
 TabKiller:CreateSection("Void Rush Control")
@@ -2256,16 +2587,28 @@ TabAimbot:CreateDropdown({
         if c then AimbotSettings.GlobalAimbotMode = c; GH_Aimbot.GlobalMode = c end
     end,
 })
+TabAimbot:CreateDropdown({
+    name = "Select Aimbots",
+    options = { "Guest1337", "Shedlekey", "TwoTime", "Chance", "Pizza", "JaneDoe" },
+    value = {},
+    multiSelect = true,
+    flag = "SelectedAimbots",
+    callback = function(v)
+        local sel = {}
+        if type(v) == "table" then
+            for _, o in ipairs(v) do if type(o) == "string" then sel[#sel+1] = o end end
+        elseif type(v) == "string" then
+            sel[1] = v
+        end
+        GH_Aimbot.Selected = sel
+        GH_Aimbot_ApplySelection()
+        if AimbotSettings.GlobalAimbotEnabled then
+            if #sel > 0 then pcall(GH_Aimbot_Start) else pcall(GH_Aimbot_Stop) end
+        end
+    end,
+})
 local function addAimMode(killerName, defLock, defPred, hasDistance, defDist)
-    TabAimbot:CreateToggle({
-        name = killerName .. " Aim", flag = "Aimbot_"..killerName,
-        callback = function(v)
-            local idx = table.find(GH_Aimbot.Selected, killerName)
-            if v and not idx then table.insert(GH_Aimbot.Selected, killerName)
-            elseif not v and idx then table.remove(GH_Aimbot.Selected, idx) end
-            GH_Aimbot_ApplySelection()
-        end,
-    })
+    -- character pick is multi dropdown below; per-killer toggles removed
     TabAimbot:CreateSlider({
         name = killerName .. " Lock Duration", range = {0.1, 5}, increment = 0.1, value = defLock,
         callback = function(v)
@@ -2488,6 +2831,254 @@ end
 -- ══════════════════════════════════════════════════════════════
 -- NOTIFY
 -- ══════════════════════════════════════════════════════════════
+
+-- ══════════════════════════════════════════════════════════════
+-- AUTO GENERATOR (minigame solver)
+-- ══════════════════════════════════════════════════════════════
+local GS = { installed=false, generation=0, lockBoard=nil }
+local GSM = {}
+_G.GS_Enabled = false
+_G.GS_StartDelay = 1.5
+_G.GS_FlowDelay = 0.05
+_G.GS_GearDelay = 0.03
+_G.GS_ConnectDelay = 1.0
+_G.GS_LockDelay = 0.08
+
+local function gs_safeRequire(mod)
+    if not mod then return nil end
+    local ok, res = pcall(require, mod)
+    return ok and res or nil
+end
+
+local function gs_loadModules()
+    if GSM.flow and GSM.gear and GSM.connect and GSM.lock and GSM.flowBoard and GSM.lockBoard then return true end
+    local systems = ReplicatedStorage:FindFirstChild("Systems")
+    local playerMod = systems and systems:FindFirstChild("Player")
+    local gameMod = playerMod and playerMod:FindFirstChild("Game")
+    local miniFolder = gameMod and gameMod:FindFirstChild("Minigames")
+    local mods = ReplicatedStorage:FindFirstChild("Modules")
+    local miniMods = mods and mods:FindFirstChild("Minigames")
+    if not miniFolder or not miniMods then return false end
+    local function child(folder, a, b)
+        local x = folder:FindFirstChild(a)
+        return x and x:FindFirstChild(b)
+    end
+    GSM.flow = gs_safeRequire(child(miniFolder, "FlowClientMinigame", "FlowInput"))
+    GSM.gear = gs_safeRequire(child(miniFolder, "GearClientMinigame", "GearInput"))
+    GSM.connect = gs_safeRequire(child(miniFolder, "ConnectClientMinigame", "ConnectInput"))
+    GSM.lock = gs_safeRequire(child(miniFolder, "LockClientMinigame", "LockInput"))
+    GSM.flowBoard = gs_safeRequire(miniMods:FindFirstChild("FlowBoard"))
+    GSM.lockBoard = gs_safeRequire(miniMods:FindFirstChild("LockBoard"))
+    return GSM.flow and GSM.gear and GSM.connect and GSM.lock and GSM.flowBoard and GSM.lockBoard
+end
+
+local function gs_isEnabled() return _G.GS_Enabled end
+local function gs_stillSolving(object) return gs_isEnabled() and object and not object.Ended end
+local function gs_waitForSolver(object)
+    while object and not object.Ended and not gs_isEnabled() do task.wait(0.05) end
+    if not (object and not object.Ended and gs_isEnabled()) then return false end
+    local started = os.clock()
+    while object and not object.Ended and gs_isEnabled() and os.clock() - started < (_G.GS_StartDelay or 1.5) do task.wait(0.05) end
+    return object and not object.Ended and gs_isEnabled()
+end
+
+local function gs_solveFlowBoard(board, FlowBoardModule)
+    local size, pairMap = board.Size, board.Pairs
+    local occupied, answer = {}, {}
+    local directions = { {-1,0},{1,0},{0,-1},{0,1} }
+    local endpointOwner = {}
+    for color, pair in pairs(pairMap) do endpointOwner[pair[1]], endpointOwner[pair[2]] = color, color end
+    local remaining = {}
+    for color in pairs(pairMap) do remaining[#remaining+1] = color end
+    local function candidates(color, limit)
+        local pair = pairMap[color]
+        local from, target = pair[1], pair[2]
+        local results, path, seen = {}, {from}, {[from]=true}
+        local function distance(cell)
+            local r, c = FlowBoardModule.ToRowCol(size, cell)
+            local tr, tc = FlowBoardModule.ToRowCol(size, target)
+            return math.abs(r - tr) + math.abs(c - tc)
+        end
+        local function walk(cell)
+            if #results >= limit then return end
+            if cell == target then results[#results+1] = table.clone(path); return end
+            local row, col = FlowBoardModule.ToRowCol(size, cell)
+            local nextCells = {}
+            for _, d in ipairs(directions) do
+                local nr, nc = row + d[1], col + d[2]
+                if nr >= 1 and nr <= size and nc >= 1 and nc <= size then
+                    local n = FlowBoardModule.ToIndex(size, nr, nc)
+                    local owner = endpointOwner[n]
+                    if not seen[n] and not occupied[n] and (not owner or (owner == color and n == target)) then
+                        nextCells[#nextCells+1] = n
+                    end
+                end
+            end
+            table.sort(nextCells, function(a,b) return distance(a) < distance(b) end)
+            for _, n in ipairs(nextCells) do
+                seen[n] = true; path[#path+1] = n; walk(n)
+                path[#path] = nil; seen[n] = nil
+                if #results >= limit then break end
+            end
+        end
+        walk(from)
+        table.sort(results, function(a,b) return #a < #b end)
+        return results
+    end
+    local function search(colors)
+        if #colors == 0 then return true end
+        local bestIndex, bestPaths
+        for i, color in ipairs(colors) do
+            local list = candidates(color, 120) -- capped for perf
+            if #list == 0 then return false end
+            if not bestPaths or #list < #bestPaths then bestIndex, bestPaths = i, list end
+        end
+        local color = colors[bestIndex]
+        local nextColors = table.clone(colors)
+        table.remove(nextColors, bestIndex)
+        for _, path in ipairs(bestPaths) do
+            for _, cell in ipairs(path) do occupied[cell] = true end
+            answer[color] = path
+            if search(nextColors) then return true end
+            answer[color] = nil
+            for _, cell in ipairs(path) do occupied[cell] = nil end
+        end
+        return false
+    end
+    return search(remaining) and answer or nil
+end
+
+local function gs_install()
+    if GS.installed then return true end
+    if not gs_loadModules() then return false end
+    GS.installed = true
+    local oldLockBoardNew = GSM.lockBoard.new
+    GSM.lockBoard.new = function(...)
+        local board = oldLockBoardNew(...)
+        GS.lockBoard = board
+        return board
+    end
+    local oldFlowNew = GSM.flow.new
+    GSM.flow.new = function(board, renderer, callbacks)
+        local object = oldFlowNew(board, renderer, callbacks)
+        task.spawn(function()
+            if not gs_waitForSolver(object) then return end
+            task.wait(_G.GS_FlowDelay)
+            local paths = gs_solveFlowBoard(board, GSM.flowBoard)
+            if not paths then return end
+            for color, path in pairs(paths) do
+                if not gs_stillSolving(object) then return end
+                local drawing = board:Begin(path[1])
+                renderer:Render(); task.wait(_G.GS_FlowDelay)
+                for index = 2, #path do
+                    if not gs_stillSolving(object) then return end
+                    board:Step(drawing, path[index], 0); renderer:Render(); task.wait(_G.GS_FlowDelay)
+                end
+                board:Release(drawing, true); renderer:Render(); task.wait(_G.GS_FlowDelay)
+            end
+            if gs_stillSolving(object) and board:IsSolved() then object:__finish(); callbacks.OnSolved() end
+        end)
+        return object
+    end
+    local oldConnectNew = GSM.connect.new
+    GSM.connect.new = function(board, renderer, callbacks)
+        local object = oldConnectNew(board, renderer, callbacks)
+        task.spawn(function()
+            if not gs_waitForSolver(object) then return end
+            task.wait(_G.GS_ConnectDelay)
+            for blob in pairs(board.Blobs) do
+                if not gs_stillSolving(object) then return end
+                if not board:GetLink(blob) then
+                    local mate = board:GetMate(blob)
+                    if mate then board:Connect(blob, mate); renderer:Render(); task.wait(_G.GS_ConnectDelay) end
+                end
+            end
+            if gs_stillSolving(object) and board:IsSolved() then object:__finish(); callbacks.OnSolved() end
+        end)
+        return object
+    end
+    local oldGearNew = GSM.gear.new
+    GSM.gear.new = function(getCenter, callbacks, enabled)
+        local object = oldGearNew(getCenter, callbacks, enabled)
+        task.spawn(function()
+            if not gs_waitForSolver(object) then return end
+            task.wait(math.max(0.55, _G.GS_FlowDelay))
+            for _ = 1, 100 do
+                if not gs_stillSolving(object) then return end
+                callbacks.OnTurn(90); task.wait(_G.GS_GearDelay)
+            end
+        end)
+        return object
+    end
+    local oldLockNew = GSM.lock.new
+    GSM.lock.new = function(ui, callbacks)
+        local object = oldLockNew(ui, callbacks)
+        local board = GS.lockBoard
+        task.spawn(function()
+            if not gs_waitForSolver(object) then return end
+            while gs_stillSolving(object) and board and not board:IsBroken() do
+                local now = workspace:GetServerTimeNow()
+                if board:IsOnTarget(board:AngleAt(now)) then
+                    callbacks.OnPress(); task.wait(math.max(_G.GS_LockDelay, _G.GS_FlowDelay))
+                else
+                    RunService.Heartbeat:Wait()
+                end
+            end
+        end)
+        return object
+    end
+    return true
+end
+
+local function GS_Enable()
+    if not gs_install() then return false end
+    _G.GS_Enabled = true
+    GS.generation = GS.generation + 1
+    return true
+end
+local function GS_Disable()
+    _G.GS_Enabled = false
+    GS.generation = GS.generation + 1
+end
+
+local TabGen = Window:CreateTab({ name = "Auto Gen", icon = 0 })
+TabGen:CreateSection("Auto Generator")
+TabGen:CreateToggle({
+    name = "Enable Auto Gen",
+    flag = "GS_Enabled",
+    value = false,
+    callback = function(v)
+        if v then
+            local ok = GS_Enable()
+            if not ok then
+                _G.GS_Enabled = false
+                pcall(function()
+                    if Window and Window.Notify then
+                        Window:Notify({ title = "Auto Gen", content = "Minigame modules not found yet. Try again in-round.", icon = 126157520639972 })
+                    end
+                end)
+            end
+        else
+            GS_Disable()
+        end
+    end,
+})
+TabGen:CreateSlider({ name = "Start Delay (s)", range = {0, 5}, increment = 0.1, value = 1.5, flag = "GS_StartDelay",
+    callback = function(v) _G.GS_StartDelay = tonumber(v) or 1.5 end })
+TabGen:CreateSection("Flow — Dots")
+TabGen:CreateSlider({ name = "Per-cell speed (s)", range = {0.005, 0.5}, increment = 0.005, value = 0.05, flag = "GS_FlowDelay",
+    callback = function(v) _G.GS_FlowDelay = tonumber(v) or 0.05 end })
+TabGen:CreateSection("Gear")
+TabGen:CreateSlider({ name = "Per-turn speed (s)", range = {0.005, 0.5}, increment = 0.005, value = 0.03, flag = "GS_GearDelay",
+    callback = function(v) _G.GS_GearDelay = tonumber(v) or 0.03 end })
+TabGen:CreateSection("Connect")
+TabGen:CreateSlider({ name = "Per-pair speed (s)", range = {0.05, 3}, increment = 0.05, value = 1.0, flag = "GS_ConnectDelay",
+    callback = function(v) _G.GS_ConnectDelay = tonumber(v) or 1.0 end })
+TabGen:CreateSection("Lock")
+TabGen:CreateSlider({ name = "Per-press delay (s)", range = {0.02, 0.5}, increment = 0.01, value = 0.08, flag = "GS_LockDelay",
+    callback = function(v) _G.GS_LockDelay = tonumber(v) or 0.08 end })
+
+
 pcall(function()
     if Window and Window.Notify then
         Window:Notify({
