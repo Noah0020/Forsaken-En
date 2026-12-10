@@ -59,6 +59,8 @@ _G.ShowHitboxVisual = true
 _G.HitboxDuration   = 1.5
 _G.BlockDelay       = 0
 _G.PingAdjustEnabled = true
+_G.PingPredictMode   = "Automatic" -- "Automatic" | "Manual"
+_G.ManualPingTier    = "Good"      -- Good | Decent | Trash
 _G.PingStatus        = "Measuring..."
 _G.PingMs            = 0
 _G.PingTier          = "Good"
@@ -121,17 +123,18 @@ local function UpdatePingStatus()
     _G.PingMs = ms
     local tier, _ = GetPingTier(ms)
     _G.PingTier = tier
+    local modeTag = (_G.PingPredictMode == "Manual") and ("Manual/" .. tostring(_G.ManualPingTier or "Good")) or "Auto"
     if tier == "Good" then
-        _G.PingStatus = string.format("Good  |  %dms", ms)
+        _G.PingStatus = string.format("[%s] Good  |  %dms", modeTag, ms)
         _pingHighSince = nil
     elseif tier == "Decent" then
-        _G.PingStatus = string.format("Decent  |  %dms", ms)
+        _G.PingStatus = string.format("[%s] Decent  |  %dms", modeTag, ms)
         _pingHighSince = nil
     elseif tier == "Trash" then
-        _G.PingStatus = string.format("Trash  |  %dms", ms)
+        _G.PingStatus = string.format("[%s] Trash  |  %dms", modeTag, ms)
         _pingHighSince = nil
     else
-        _G.PingStatus = string.format("Critical  |  %dms — switch server", ms)
+        _G.PingStatus = string.format("[%s] Critical  |  %dms — switch server", modeTag, ms)
         if not _pingHighSince then _pingHighSince = tick() end
         -- only notify if stays over 400 for ~8s and not recovering
         if tick() - _pingHighSince >= 8 and tick() - _lastPingNotify > 20 then
@@ -157,11 +160,18 @@ local function UpdatePingStatus()
     return _G.PingStatus
 end
 
--- Prediction window scales with YOUR tier (or 0 if Ping Adjust off)
+-- Prediction window: Automatic follows live ping tier; Manual uses chosen tier factor
+local MANUAL_FACTORS = { Good = 0.45, Decent = 0.55, Trash = 0.70, Critical = 0.80 }
 local function GetPredictSec()
     if not _G.PingAdjustEnabled then return 0 end
     local sec = GetPingSec()
     local ms = math.floor(sec * 1000 + 0.5)
+    if _G.PingPredictMode == "Manual" then
+        local tier = _G.ManualPingTier or "Good"
+        local factor = MANUAL_FACTORS[tier] or 0.45
+        -- still scale by live RTT so it tracks connection, only the factor is chosen
+        return sec * factor
+    end
     local _, factor = GetPingTier(ms)
     return sec * factor
 end
@@ -244,8 +254,14 @@ local AttackAnimations = IdSet({
 })
 
 _G.BlockAbilityNames = {
-    "PERFORATING","LACERATE","EVISCERATE","CARVING SLASH","STAB","TAG","SLASH","ENRAGED SLASH",
-    "SWING","BITE","SMASH","ATTACK","M1","CHOMP","WINDUP",
+    "PERFORATING",
+    "LACERATE",
+    "EVISCERATE",
+    "CARVING SLASH",
+    "STAB",
+    "TAG",
+    "SLASH",
+    "ENRAGED SLASH",
 }
 local BLOCK_NAMES_LOWER = {}
 for _, name in ipairs(_G.BlockAbilityNames) do BLOCK_NAMES_LOWER[name:lower()] = true end
@@ -314,15 +330,28 @@ end
 task.defer(scanAllKillerAssets)
 
 local blockDebounces = setmetatable({}, { __mode = "k" })
-local function triggerAB(killer, source)
+local function isPlayerKillerSafe()
+    return KillerState.isKiller == true
+end
+local function blockDistanceOK(killer)
+    local character = LocalPlayer.Character
+    local myRoot = character and character:FindFirstChild("HumanoidRootPart")
+    local killerRoot = killer and (killer:FindFirstChild("HumanoidRootPart") or killer:FindFirstChild("RootPart"))
+    if not myRoot or not killerRoot then return false end
+    return (killerRoot.Position - myRoot.Position).Magnitude < 28
+end
+-- sourceTag: "Ids" or "Names" — only fire if that mode is selected
+local function triggerAB(killer, source, sourceTag)
     if not killer or not killer.Parent then return end
-    if not _G.AutoBlockEnabled or KillerState.isKiller then return end
+    if not _G.AutoBlockEnabled or isPlayerKillerSafe() then return end
+    if sourceTag and _G.AutoBlockMode ~= sourceTag then return end
+    if not blockDistanceOK(killer) then return end
     local now = os.clock()
     blockDebounces[killer] = blockDebounces[killer] or {}
     local last = blockDebounces[killer][source] or 0
     if now - last < 0.08 then return end
     blockDebounces[killer][source] = now
-    pcall(v49, killer)
+    pcall(v49, killer) -- always through the box
 end
 
 local DetectMode = {
@@ -360,9 +389,9 @@ local function ab_hookKiller(killer)
             if not id then return end
             local mode = _G.AutoBlockMode
             if mode == "Ids" and AttackAnimations[id] then
-                triggerAB(killer, "AnimId")
+                triggerAB(killer, "AnimId", "Ids")
             elseif mode == "Names" and BLOCK_ANIM_IDS[id] then
-                triggerAB(killer, "AnimName")
+                triggerAB(killer, "AnimName", "Names")
             end
         end))
     end
@@ -376,8 +405,8 @@ local function ab_hookKiller(killer)
                 if not _G.AutoBlockEnabled or KillerState.isKiller then return end
                 local id = tostring(d.SoundId):match("%d+"); if not id then return end
                 local mode = _G.AutoBlockMode
-                if mode == "Ids" and AttackSounds[id] then triggerAB(killer, "SoundId")
-                elseif mode == "Names" and (BLOCK_SOUND_IDS[id] or nameMatchesBlock(d.Name)) then triggerAB(killer, "SoundName")
+                if mode == "Ids" and AttackSounds[id] then triggerAB(killer, "SoundId", "Ids")
+                elseif mode == "Names" and BLOCK_SOUND_IDS[id] then triggerAB(killer, "SoundName", "Names")
                 end
             end
             add(d.Played:Connect(check))
@@ -392,8 +421,8 @@ local function ab_hookKiller(killer)
                 if not _G.AutoBlockEnabled or KillerState.isKiller then return end
                 local id = tostring(d.SoundId):match("%d+"); if not id then return end
                 local mode = _G.AutoBlockMode
-                if mode == "Ids" and AttackSounds[id] then triggerAB(killer, "SoundId")
-                elseif mode == "Names" and (BLOCK_SOUND_IDS[id] or nameMatchesBlock(d.Name)) then triggerAB(killer, "SoundName")
+                if mode == "Ids" and AttackSounds[id] then triggerAB(killer, "SoundId", "Ids")
+                elseif mode == "Names" and BLOCK_SOUND_IDS[id] then triggerAB(killer, "SoundName", "Names")
                 end
             end
             add(d.Played:Connect(check))
@@ -401,12 +430,31 @@ local function ab_hookKiller(killer)
         end
     end
     -- Names: ability attribute name changes
+    -- Names-only: Vortex ability attribute detection
+    local lastSig = nil
+    local function abilitySignature()
+        local values = {}
+        for _, attribute in ipairs({"AbilityName","LastAbility","CurrentAbility","LastAbilityName","AbilityUsed","Ability","CurrentAttack"}) do
+            values[#values+1] = tostring(killer:GetAttribute(attribute) or "")
+        end
+        return table.concat(values, "|")
+    end
+    lastSig = abilitySignature()
+    local function onAbilityChange()
+        if _G.AutoBlockMode ~= "Names" or not _G.AutoBlockEnabled or isPlayerKillerSafe() then return end
+        local signature = abilitySignature()
+        if signature == lastSig then return end
+        lastSig = signature
+        for _, attribute in ipairs({"AbilityName","LastAbility","CurrentAbility","LastAbilityName","AbilityUsed","Ability","CurrentAttack"}) do
+            local val = killer:GetAttribute(attribute)
+            if type(val) == "string" and nameMatchesBlock(val) then
+                triggerAB(killer, "Ability", "Names")
+                break
+            end
+        end
+    end
     for _, attr in ipairs({"AbilityName","LastAbility","CurrentAbility","LastAbilityName","AbilityUsed","Ability","CurrentAttack"}) do
-        add(killer:GetAttributeChangedSignal(attr):Connect(function()
-            if _G.AutoBlockMode ~= "Names" or not _G.AutoBlockEnabled then return end
-            local val = killer:GetAttribute(attr)
-            if type(val) == "string" and nameMatchesBlock(val) then triggerAB(killer, "AbilityName") end
-        end))
+        add(killer:GetAttributeChangedSignal(attr):Connect(onAbilityChange))
     end
     add(killer.AncestryChanged:Connect(function(_, p) if not p then ab_unhook(killer) end end))
 end
@@ -488,11 +536,15 @@ end
 
 local function v110()
     local r = v23(); if not r then return end
-    pcall(function() r:FireServer(unpack({ "UseActorAbility", { buffer.fromstring("\3\8\0\0\000404Error") } })) end)
+    -- length-prefixed ability name: 404Error (8)
+    local payload = "\3\8\0\0\0" .. "404Error"
+    pcall(function() r:FireServer(unpack({ "UseActorAbility", { buffer.fromstring(payload) } })) end)
 end
 local function v112()
     local r = v23(); if not r then return end
-    pcall(function() r:FireServer(unpack({ "UseActorAbility", { buffer.fromstring("\3\n\0\0\0RagingPace") } })) end)
+    -- length-prefixed ability name: RagingPace (10)
+    local payload = "\3\10\0\0\0" .. "RagingPace"
+    pcall(function() r:FireServer(unpack({ "UseActorAbility", { buffer.fromstring(payload) } })) end)
 end
 local t5  = { Enabled = false, Range = 30, Cooldown = 5 }
 local t11 = { Enabled = false, Range = 18, Cooldown = 5 }
@@ -520,49 +572,26 @@ local sound_blockstart = {
 local _killerLookHist = {} -- [killer] = { look = Vector3, t = number }
 
 local function GetKillerPredictedCFrame(kPart, killer)
+    -- Track killer facing + velocity only (no lateral "side shift")
     local now = tick()
     local look = kPart.CFrame.LookVector
     local hist = _killerLookHist[killer]
     local predLook = look
-    local sideShift = Vector3.zero
     if hist then
         local dt = math.clamp(now - hist.t, 1e-4, 0.2)
-        -- Smooth look blend (less twitch than hard extrapolate)
-        local blended = hist.look:Lerp(look, 0.55)
-        if blended.Magnitude > 0.05 then
-            local delta = look - hist.look
-            local predT = GetPredictSec()
-            local extrapolated = look + delta * math.clamp(predT / dt, 0, 2.5) * 0.35
-            if extrapolated.Magnitude > 0.05 then
-                predLook = blended:Lerp(extrapolated.Unit, 0.4)
-                if predLook.Magnitude > 0.05 then predLook = predLook.Unit else predLook = look end
-            else
-                predLook = blended.Unit
-            end
+        local delta = look - hist.look
+        local predT = GetPredictSec()
+        local extrap = look + delta * math.clamp(predT / dt, 0, 1.5) * 0.25
+        if extrap.Magnitude > 0.05 then
+            predLook = look:Lerp(extrap.Unit, 0.35)
+            if predLook.Magnitude > 0.05 then predLook = predLook.Unit else predLook = look end
         end
-        -- Rapid side shift toward turn direction when killer spins
-        local from = Vector3.new(hist.look.X, 0, hist.look.Z)
-        local to = Vector3.new(look.X, 0, look.Z)
-        if from.Magnitude > 0.05 and to.Magnitude > 0.05 then
-            local crossY = from.Unit:Cross(to.Unit).Y
-            local rate = crossY / dt
-            local rightFlat = Vector3.new(look.Z, 0, -look.X)
-            if rightFlat.Magnitude > 0.05 then
-                rightFlat = rightFlat.Unit
-                local shift = math.clamp(rate * math.max(GetPredictSec(), 0.04) * 4.5, -2.8, 2.8)
-                local prev = hist.side or Vector3.zero
-                sideShift = prev:Lerp(rightFlat * shift, 0.65)
-            end
-        end
-        -- Prefer current look strongly so box snaps with turns
-        predLook = look:Lerp(predLook, 0.25)
-        if predLook.Magnitude > 0.05 then predLook = predLook.Unit end
     end
-    _killerLookHist[killer] = { look = look, t = now, side = sideShift }
+    _killerLookHist[killer] = { look = look, t = now }
     local pos = kPart.Position
     local vel = Vector3.zero
     pcall(function() vel = kPart.AssemblyLinearVelocity end)
-    local predPos = pos + vel * GetPredictSec() + sideShift
+    local predPos = pos + vel * GetPredictSec()
     local right = predLook:Cross(Vector3.yAxis)
     if right.Magnitude < 0.05 then right = predLook:Cross(Vector3.xAxis) end
     right = right.Unit
@@ -831,10 +860,9 @@ end
 -- FAST: fire on every AbilityLastUsed increment, skip only bait setups.
 -- No range, no facing, no castLock, minimal 0.02s debounce just to avoid duplicate same-frame fires.
 function AttrHeartbeat()
-    -- Secondary: AbilityLastUsed still routes through box for both modes (covers missed sound/anim)
+    -- Names mode only (Vortex ability-name path backup). Ids uses AttackSounds/Anims only.
     if not _G.AutoBlockEnabled or KillerState.isKiller then return end
-    local mode = _G.AutoBlockMode
-    if mode ~= "Ids" and mode ~= "Names" then return end
+    if _G.AutoBlockMode ~= "Names" then return end
     local kf = Workspace:FindFirstChild("Players") and Workspace.Players:FindFirstChild("Killers")
     if not kf then return end
     local now = tick()
@@ -854,16 +882,11 @@ function AttrHeartbeat()
                             st.isBait = false
                         else
                             st.castLockUntil = now + 0.08
-                            if now - AB.attrDebounce >= 0.02 then
-                                AB.attrDebounce = now
-                                -- only fire attr path for Names when ability name matches, or always for Ids as backup
-                                if mode == "Ids" then
-                                    v49(k)
-                                else
-                                    local nm = k:GetAttribute("AbilityName") or k:GetAttribute("LastAbility") or k:GetAttribute("CurrentAbility")
-                                    if type(nm) == "string" and nameMatchesBlock(nm) then
-                                        v49(k)
-                                    end
+                            local nm = k:GetAttribute("AbilityName") or k:GetAttribute("LastAbility") or k:GetAttribute("CurrentAbility") or k:GetAttribute("LastAbilityName")
+                            if type(nm) == "string" and nameMatchesBlock(nm) then
+                                if now - AB.attrDebounce >= 0.02 then
+                                    AB.attrDebounce = now
+                                    triggerAB(k, "AttrName", "Names")
                                 end
                             end
                         end
@@ -880,482 +903,7 @@ end
 if LocalPlayer.Character then MonitorBlockSuccess(LocalPlayer.Character) end
 LocalPlayer.CharacterAdded:Connect(function(c) task.wait(0.15); MonitorBlockSuccess(c) end)
 
--- ══════════════════════════════════════════════════════════════
--- M1 EARS (sound / animation detection → fires fast AB)
--- ══════════════════════════════════════════════════════════════
-M1Ears = {
-    running = false,
-    -- Ids mode: sound/anim asset IDs from killer configs
-    idSwingMap = {},   -- [soundId] = killerName
-    idAnimMap = {},    -- [animId] = killerName
-    -- Names mode: detected only by sound/object name patterns
-    nameSwingMap = {}, -- [soundId] = killerName
-    soundConns = {},
-    animConns = {},
-    charConns = {},
-    folderConns = {},
-    earConn = nil,
-    scanThread = nil,
-    lastFire = {},
-}
-
-local M1_SOUND_ROLES_BY_KILLER = {
-    Azure = { "SlashWindup", "SmashWindup", "Slash", "Smash" },
-    Nosferatu = { "SlashGround", "Swing", "Bite", "Slash" },
-    ["#Nosferatwo"] = { "SlashGround", "Swing", "Bite", "Slash" },
-    Sixer = { "Swing", "Chomp", "Bite", "Slash" },
-}
-local M1_SOUND_ROLES_DEFAULT = { "Swing", "Bite", "Slash", "SlashGround", "SlashWindup", "Smash", "SmashWindup", "Chomp", "Attack", "M1" }
-local M1_ANIM_ROLES = { "Attack", "Slash", "SlashAir", "EnragedSlash", "Bite", "Stab", "SlashGround", "GolemSlash", "M1", "Swing", "Smash" }
-
-local function M1_IsNameLike(nm)
-    nm = string.lower(tostring(nm or ""))
-    if nm == "" then return false end
-    return nm:find("swing") or nm:find("slash") or nm:find("attack")
-        or nm:find("bite") or nm:find("m1") or nm:find("smash")
-        or nm:find("chomp") or nm:find("windup") or nm:find("punch")
-        or nm:find("hit") or nm:find("strike") or nm:find("cleave")
-        or nm:find("claw") or nm:find("stab") or nm:find("swipe")
-end
-
-local function M1Ears_ResolveKiller(inst)
-    local pf = Workspace:FindFirstChild("Players")
-    local ks = pf and pf:FindFirstChild("Killers")
-    if not ks then return nil end
-    local cur = inst
-    while cur and cur ~= Workspace do
-        if cur.Parent == ks then return cur end
-        cur = cur.Parent
-    end
-    return nil
-end
-
-local function M1Ears_ExtractIds(val, roleName, out, depth)
-    if (depth or 0) > 4 or val == nil then return end
-    if type(val) == "string" or type(val) == "number" then
-        local id = tostring(val):match("%d+")
-        if id and not out[id] then out[id] = roleName or true end
-    elseif typeof(val) == "Instance" then
-        if val:IsA("Sound") then
-            local id = tostring(val.SoundId):match("%d+")
-            if id and not out[id] then out[id] = roleName or true end
-        elseif val:IsA("Animation") then
-            local id = tostring(val.AnimationId):match("%d+")
-            if id and not out[id] then out[id] = roleName or true end
-        end
-    elseif type(val) == "table" then
-        for _, subv in pairs(val) do
-            M1Ears_ExtractIds(subv, roleName, out, (depth or 0) + 1)
-        end
-    end
-end
-
-local function M1Ears_RequireConfig(cfgInst)
-    if not cfgInst then return nil end
-    local ok, tab = pcall(require, cfgInst)
-    if ok and type(tab) == "table" then return tab end
-    return nil
-end
-
-local function M1Ears_ScanSoundsFromConfig(cfgInst, kname)
-    local out = {}
-    local tab = M1Ears_RequireConfig(cfgInst)
-    if not tab then return out end
-    local so = (type(tab.Sounds) == "table" and tab.Sounds) or tab
-    local base = (kname or ""):gsub("^[!#]", "")
-    local order = M1_SOUND_ROLES_BY_KILLER[kname] or M1_SOUND_ROLES_BY_KILLER[base] or M1_SOUND_ROLES_DEFAULT
-    for _, role in ipairs(order) do
-        if so[role] ~= nil then
-            M1Ears_ExtractIds(so[role], role, out, 0)
-        end
-    end
-    if type(so) == "table" then
-        for sk, sv in pairs(so) do
-            local kl = string.lower(tostring(sk))
-            if M1_IsNameLike(kl) then
-                M1Ears_ExtractIds(sv, tostring(sk), out, 0)
-            end
-        end
-    end
-    return out
-end
-
-local function M1Ears_ScanAnimsFromConfig(cfgInst)
-    local out = {}
-    local tab = M1Ears_RequireConfig(cfgInst)
-    if not tab or type(tab.Animations) ~= "table" then return out end
-    for _, role in ipairs(M1_ANIM_ROLES) do
-        if tab.Animations[role] ~= nil then
-            M1Ears_ExtractIds(tab.Animations[role], role, out, 0)
-        end
-    end
-    for k, v in pairs(tab.Animations) do
-        local kl = string.lower(tostring(k))
-        if M1_IsNameLike(kl) or kl:find("stab") then
-            M1Ears_ExtractIds(v, tostring(k), out, 0)
-        end
-    end
-    return out
-end
-
-local function M1Ears_GetKillerConfig(kname, skin)
-    local as = ReplicatedStorage:FindFirstChild("Assets")
-    if not as then return nil, nil end
-    local ks = as:FindFirstChild("Killers")
-    local base = (kname or ""):gsub("^[!#]", "")
-    local dir = ks and (ks:FindFirstChild(kname or "") or ks:FindFirstChild(base))
-    local baseCfg = dir and dir:FindFirstChild("Config")
-    local skinCfg = nil
-    if skin and skin ~= "" then
-        local skins = as:FindFirstChild("Skins")
-        local sk = skins and skins:FindFirstChild("Killers")
-        local kd = sk and sk:FindFirstChild(base)
-        local sdir = kd and kd:FindFirstChild(skin)
-        skinCfg = sdir and sdir:FindFirstChild("Config")
-    end
-    return baseCfg, skinCfg
-end
-
-function M1Ears_Scan()
-    local idSwing, idAnim, nameSwing = {}, {}, {}
-    local pf = Workspace:FindFirstChild("Players")
-    local kf = pf and pf:FindFirstChild("Killers")
-    if not kf then
-        M1Ears.idSwingMap, M1Ears.idAnimMap, M1Ears.nameSwingMap = idSwing, idAnim, nameSwing
-        return
-    end
-    for _, m in ipairs(kf:GetChildren()) do
-        if m:IsA("Model") then
-            local skin = m:GetAttribute("SkinName")
-            local baseCfg, skinCfg = M1Ears_GetKillerConfig(m.Name, skin)
-            -- Ids: from config asset IDs only
-            local snds = M1Ears_ScanSoundsFromConfig(baseCfg, m.Name)
-            for sid in pairs(snds) do idSwing[sid] = m.Name end
-            if skinCfg then
-                local ss = M1Ears_ScanSoundsFromConfig(skinCfg, m.Name)
-                for sid in pairs(ss) do idSwing[sid] = m.Name end
-            end
-            local an = M1Ears_ScanAnimsFromConfig(baseCfg)
-            for aid in pairs(an) do idAnim[aid] = m.Name end
-            if skinCfg then
-                local sa = M1Ears_ScanAnimsFromConfig(skinCfg)
-                for aid in pairs(sa) do idAnim[aid] = m.Name end
-            end
-            -- Names: live harvest under killer by sound NAME only (not config ids)
-            for _, d in ipairs(m:GetDescendants()) do
-                if d:IsA("Sound") then
-                    local sid = tostring(d.SoundId):match("%d+")
-                    if sid and M1_IsNameLike(d.Name) then
-                        nameSwing[sid] = m.Name
-                    end
-                end
-            end
-        end
-    end
-    M1Ears.idSwingMap = idSwing
-    M1Ears.idAnimMap = idAnim
-    M1Ears.nameSwingMap = nameSwing
-end
-
--- M1 only → spawn box → fire selected ability only if player is inside box
--- sourceKind: "Id" or "Name" (must match AutoBlockMode)
-function OnKillerM1External(killer, sourceKind)
-    if not killer or not killer.Parent then return end
-    if KillerState and KillerState.isKiller then return end
-    if not _G.AutoBlockEnabled then return end
-    -- Names mode only (Ids uses attribute AttrHeartbeat)
-    if _G.AutoBlockMode ~= "Names" then return end
-    if sourceKind ~= "Name" then return end
-
-    local now = tick()
-    local last = M1Ears.lastFire[killer] or 0
-    if now - last < 0.03 then return end
-    M1Ears.lastFire[killer] = now
-
-    v49(killer)
-end
-
-local function M1Ears_DisarmSound(snd)
-    local conns = M1Ears.soundConns[snd]
-    M1Ears.soundConns[snd] = nil
-    if type(conns) == "table" then
-        for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-    elseif type(conns) == "function" then
-        pcall(conns)
-    end
-    if snd and snd.Parent then
-        pcall(function()
-            snd:SetAttribute("__SKID_M1_ARMED", nil)
-            snd:SetAttribute("__SKID_M1_WAIT", nil)
-        end)
-    end
-end
-
-local function M1Ears_ArmSound(snd)
-    if not M1Ears.running then return end
-    if not (snd and snd:IsA("Sound") and snd.Parent) then return end
-    if not DetectMode.anyNeedsSound() then return end
-
-    local id = tostring(snd.SoundId):match("%d+")
-    if not id then
-        if snd:GetAttribute("__SKID_M1_WAIT") then return end
-        snd:SetAttribute("__SKID_M1_WAIT", true)
-        local waitConns = {}
-        local function dropWait()
-            M1Ears.soundConns[snd] = nil
-            for _, c in ipairs(waitConns) do pcall(function() c:Disconnect() end) end
-            pcall(function() if snd then snd:SetAttribute("__SKID_M1_WAIT", nil) end end)
-        end
-        waitConns[#waitConns + 1] = snd:GetPropertyChangedSignal("SoundId"):Connect(function()
-            local nextId = tostring(snd.SoundId):match("%d+")
-            if nextId then
-                dropWait()
-                M1Ears_ArmSound(snd)
-            end
-        end)
-        waitConns[#waitConns + 1] = snd.AncestryChanged:Connect(function(_, parent)
-            if not parent then dropWait() end
-        end)
-        M1Ears.soundConns[snd] = waitConns
-        return
-    end
-
-    -- Resolve killer first (Names mode needs any sound under a killer)
-    local km0 = M1Ears_ResolveKiller(snd)
-    if km0 and M1_IsNameLike(snd.Name) then
-        M1Ears.nameSwingMap[id] = km0.Name
-    end
-
-    local isIdHit = M1Ears.idSwingMap[id] ~= nil
-    local isNameHit = M1Ears.nameSwingMap[id] ~= nil
-    local namesMode = (_G.AutoBlockMode == "Names")
-    -- Names: arm every sound under a killer (check name on play). Ids maps unused here.
-    if namesMode then
-        if not km0 then return end
-    else
-        if not isIdHit and not isNameHit then return end
-    end
-    if snd:GetAttribute("__SKID_M1_ARMED") then return end
-    snd:SetAttribute("__SKID_M1_ARMED", true)
-
-    local lastStrike = 0
-    local function strike()
-        if not M1Ears.running or not DetectMode.anyNeedsSound() then return end
-        if _G.AutoBlockMode ~= "Names" then return end
-        local curId = tostring(snd.SoundId):match("%d+") or id
-        local t = os.clock()
-        if t - lastStrike < 0.03 then return end
-        lastStrike = t
-        local km = M1Ears_ResolveKiller(snd) or km0
-        if not km then return end
-        local nm = snd.Name
-        local parentNm = snd.Parent and snd.Parent.Name or ""
-        if M1Ears.nameSwingMap[curId or ""] or M1_IsNameLike(nm) or M1_IsNameLike(parentNm) then
-            if curId then M1Ears.nameSwingMap[curId] = km.Name end
-            OnKillerM1External(km, "Name")
-        end
-    end
-
-    local conns = {}
-    conns[#conns + 1] = snd:GetPropertyChangedSignal("IsPlaying"):Connect(function()
-        if snd.IsPlaying then strike() end
-    end)
-    conns[#conns + 1] = snd.Played:Connect(function() strike() end)
-    conns[#conns + 1] = snd.AncestryChanged:Connect(function(_, parent)
-        if not parent then M1Ears_DisarmSound(snd) end
-    end)
-    if snd.IsPlaying then
-        task.defer(strike)
-    end
-    M1Ears.soundConns[snd] = conns
-end
-
-local function M1Ears_MountAnimEar(k)
-    if not k or not k:IsA("Model") then return end
-    if M1Ears.animConns[k] then return end
-    local hum = k:FindFirstChildOfClass("Humanoid")
-    if not hum then
-        task.spawn(function()
-            local h = k:WaitForChild("Humanoid", 3)
-            if h and M1Ears.running and not M1Ears.animConns[k] then
-                M1Ears_MountAnimEar(k)
-            end
-        end)
-        return
-    end
-    local an = hum:FindFirstChildOfClass("Animator") or hum:FindFirstChild("Animator")
-    if not an then return end
-
-    local conn = an.AnimationPlayed:Connect(function(track)
-        if not M1Ears.running or not DetectMode.anyNeedsAnim() then return end
-        local aid = track and track.Animation and tostring(track.Animation.AnimationId):match("%d+")
-        -- Animations are asset-ID based → Ids mode only
-        -- Ids mode uses attributes, not anim asset ids
-        if false and aid and M1Ears.idAnimMap[aid] then
-            OnKillerM1External(k, "Id")
-        end
-    end)
-    M1Ears.animConns[k] = conn
-
-    for _, d in ipairs(k:GetDescendants()) do
-        if d:IsA("Sound") then pcall(M1Ears_ArmSound, d) end
-    end
-    local cDesc = k.DescendantAdded:Connect(function(d)
-        if d:IsA("Sound") then task.defer(M1Ears_ArmSound, d) end
-    end)
-    M1Ears.charConns[k] = cDesc
-end
-
-local function M1Ears_Unmount(k)
-    if k then
-        if M1Ears.animConns[k] then pcall(function() M1Ears.animConns[k]:Disconnect() end); M1Ears.animConns[k] = nil end
-        if M1Ears.charConns[k] then pcall(function() M1Ears.charConns[k]:Disconnect() end); M1Ears.charConns[k] = nil end
-    else
-        for _, c in pairs(M1Ears.animConns) do pcall(function() c:Disconnect() end) end
-        for _, c in pairs(M1Ears.charConns) do pcall(function() c:Disconnect() end) end
-        M1Ears.animConns = {}
-        M1Ears.charConns = {}
-    end
-end
-
-local function M1Ears_MountFolder(kf)
-    if not kf then return end
-    pcall(M1Ears_Scan)
-    for _, k in ipairs(kf:GetChildren()) do
-        task.spawn(function() M1Ears_MountAnimEar(k) end)
-        for _, d in ipairs(k:GetDescendants()) do
-            if d:IsA("Sound") then task.spawn(M1Ears_ArmSound, d) end
-        end
-    end
-    if M1Ears.earConn then pcall(function() M1Ears.earConn:Disconnect() end); M1Ears.earConn = nil end
-    M1Ears.earConn = kf.DescendantAdded:Connect(function(d)
-        if not M1Ears.running then return end
-        if d:IsA("Sound") then
-            task.spawn(M1Ears_ArmSound, d)
-        end
-    end)
-    for _, d in ipairs(kf:GetDescendants()) do
-        if d:IsA("Sound") then task.spawn(M1Ears_ArmSound, d) end
-    end
-end
-
-function StartM1Ears()
-    if M1Ears.running then
-        local pf = Workspace:FindFirstChild("Players")
-        local kf = pf and pf:FindFirstChild("Killers")
-        pcall(M1Ears_Scan)
-        if kf then
-            for _, d in ipairs(kf:GetDescendants()) do
-                if d:IsA("Sound") then task.spawn(M1Ears_ArmSound, d) end
-            end
-            for _, k in ipairs(kf:GetChildren()) do
-                if not M1Ears.animConns[k] then task.spawn(M1Ears_MountAnimEar, k) end
-            end
-        end
-        return
-    end
-    M1Ears.running = true
-    pcall(M1Ears_Scan)
-
-    local pf = Workspace:FindFirstChild("Players")
-    local kf = pf and pf:FindFirstChild("Killers")
-    if kf then M1Ears_MountFolder(kf) end
-
-    if pf then
-        table.insert(M1Ears.folderConns, pf.ChildAdded:Connect(function(c)
-            if c.Name == "Killers" then
-                task.defer(function()
-                    if M1Ears.running then M1Ears_MountFolder(c) end
-                end)
-            end
-        end))
-    end
-    if kf then
-        table.insert(M1Ears.folderConns, kf.ChildAdded:Connect(function(ch)
-            task.wait(0.15)
-            if not M1Ears.running then return end
-            pcall(M1Ears_Scan)
-            pcall(M1Ears_MountAnimEar, ch)
-            task.delay(0.3, function()
-                if not (M1Ears.running and ch and ch.Parent) then return end
-                for _, d in ipairs(ch:GetDescendants()) do
-                    if d:IsA("Sound") then task.spawn(M1Ears_ArmSound, d) end
-                end
-            end)
-            task.delay(1, function()
-                if M1Ears.running then pcall(M1Ears_Scan) end
-            end)
-        end))
-        table.insert(M1Ears.folderConns, kf.ChildRemoved:Connect(function(ch)
-            M1Ears_Unmount(ch)
-            for s, _ in pairs(M1Ears.soundConns) do
-                if not (s and s.Parent) or (ch and s:IsDescendantOf(ch)) then
-                    M1Ears_DisarmSound(s)
-                end
-            end
-            if M1Ears.running then pcall(M1Ears_Scan) end
-        end))
-    end
-
-    M1Ears.scanThread = task.spawn(function()
-        while M1Ears.running and INSTANCE_ALIVE do
-            task.wait(2.5)
-            if not M1Ears.running or not INSTANCE_ALIVE then break end
-            if DetectMode.anyExternal() then
-                pcall(M1Ears_Scan)
-                local pf2 = Workspace:FindFirstChild("Players")
-                local kf2 = pf2 and pf2:FindFirstChild("Killers")
-                if kf2 then
-                    for _, d in ipairs(kf2:GetDescendants()) do
-                        if d:IsA("Sound") and not d:GetAttribute("__SKID_M1_ARMED") then
-                            task.spawn(M1Ears_ArmSound, d)
-                        end
-                    end
-                end
-            end
-        end
-    end)
-end
-
-function StopM1Ears()
-    if not M1Ears.running then return end
-    M1Ears.running = false
-    if M1Ears.scanThread then pcall(task.cancel, M1Ears.scanThread); M1Ears.scanThread = nil end
-    if M1Ears.earConn then pcall(function() M1Ears.earConn:Disconnect() end); M1Ears.earConn = nil end
-    for _, c in ipairs(M1Ears.folderConns) do pcall(function() c:Disconnect() end) end
-    M1Ears.folderConns = {}
-    M1Ears_Unmount(nil)
-    for snd, _ in pairs(M1Ears.soundConns) do
-        M1Ears_DisarmSound(snd)
-    end
-    M1Ears.soundConns = {}
-end
-
-function SyncM1Ears()
-    if DetectMode.anyExternal() then
-        StartM1Ears()
-    else
-        StopM1Ears()
-    end
-end
-
-task.spawn(function()
-    while INSTANCE_ALIVE do
-        task.wait(0.5)
-        local char = LocalPlayer.Character
-        local pf = Workspace:FindFirstChild("Players")
-        local ks = pf and pf:FindFirstChild("Killers")
-        KillerState.isKiller = (char and ks and char.Parent == ks) and true or false
-    end
-end)
-
--- ══════════════════════════════════════════════════════════════
--- HDT (from reference script)
--- ══════════════════════════════════════════════════════════════
-HDT = { enabled=false, speed=40, delay=0.05, duration=0.6, debounce=false, lastDamage=0 }
-HDT_BIND = "HDT_MoveBind"
-HDT_ANIMS = { ["72722244508749"]=true,["96959123077498"]=true,["95802026624883"]=true,["140671644163156"]=true,["100926346851492"]=true }
-HDT_WC, HDT_CH, HDT_RT, HDT_CA = nil, nil, nil, nil
+-- M1Ears removed — Ids uses AttackSounds/Anims, Names uses Vortex filtered detection
 
 function HDT_NearestKiller()
     local kf = Workspace:FindFirstChild("Players") and Workspace.Players:FindFirstChild("Killers"); if not kf then return nil end
@@ -1885,6 +1433,7 @@ local TabBlock   = Window:CreateTab({ name = "Auto Block", icon = 0 })
 local TabHDT     = Window:CreateTab({ name = "HDT",        icon = 0 })
 local TabKiller  = Window:CreateTab({ name = "Killer",     icon = 0 })
 local TabAimbot  = Window:CreateTab({ name = "Aimbot",     icon = 0 })
+local TabGen     = Window:CreateTab({ name = "Auto Gen",   icon = 0 })
 local TabAnti    = Window:CreateTab({ name = "Anti",       icon = 0 })
 local TabMist    = Window:CreateTab({ name = "Mist",       icon = 0 })
 
@@ -1934,7 +1483,34 @@ TabBlock:CreateToggle({
         UpdatePingStatus()
     end,
 })
--- Gen2 uses CreateText (no CreateParagraph) — paragraph was crashing every tab after this
+TabBlock:CreateDropdown({
+    name = "Ping Mode",
+    options = { "Automatic", "Manual" },
+    value = "Automatic",
+    multiSelect = false,
+    flag = "PingPredictMode",
+    callback = function(v)
+        local c = type(v) == "table" and v[1] or v
+        if c == "Automatic" or c == "Manual" then
+            _G.PingPredictMode = c
+            UpdatePingStatus()
+        end
+    end,
+})
+TabBlock:CreateDropdown({
+    name = "Manual Ping Tier",
+    options = { "Good", "Decent", "Trash" },
+    value = "Good",
+    multiSelect = false,
+    flag = "ManualPingTier",
+    callback = function(v)
+        local c = type(v) == "table" and v[1] or v
+        if c == "Good" or c == "Decent" or c == "Trash" then
+            _G.ManualPingTier = c
+            UpdatePingStatus()
+        end
+    end,
+})
 local PingStatusText = TabBlock:CreateText({
     name = "Ping Status",
     text = "Measuring...",
@@ -2138,6 +1714,104 @@ end)
 -- ══════════════════════════════════════════════════════════════
 -- ITEMS TAB
 -- ══════════════════════════════════════════════════════════════
+local function findMapItem(nameSub)
+    nameSub = string.lower(nameSub)
+    local roots = { Workspace }
+    local inGame = Workspace:FindFirstChild("InGame", true) or Workspace:FindFirstChild("Ingame", true)
+    if inGame then table.insert(roots, 1, inGame) end
+    local best, bestDist = nil, math.huge
+    local my = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    local origin = my and my.Position or Vector3.zero
+    for _, root in ipairs(roots) do
+        for _, obj in ipairs(root:GetDescendants()) do
+            local n = string.lower(obj.Name)
+            if n:find(nameSub, 1, true) then
+                local part = nil
+                if obj:IsA("BasePart") then part = obj
+                elseif obj:IsA("Model") then part = obj.PrimaryPart or obj:FindFirstChild("ItemRoot") or obj:FindFirstChildWhichIsA("BasePart", true)
+                elseif obj:IsA("Tool") then part = obj:FindFirstChild("Handle") or obj:FindFirstChildWhichIsA("BasePart", true)
+                end
+                if part then
+                    local d = (part.Position - origin).Magnitude
+                    if d < bestDist then bestDist, best = d, part end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function fireItemPromptNear(part)
+    if not part then return false end
+    local fired = false
+    local parent = part.Parent
+    local search = { part }
+    if parent then table.insert(search, parent) end
+    for _, node in ipairs(search) do
+        for _, d in ipairs(node:GetDescendants()) do
+            if d:IsA("ProximityPrompt") and d.Enabled and type(fireproximityprompt) == "function" then
+                pcall(fireproximityprompt, d)
+                fired = true
+            end
+        end
+        if node:IsA("ProximityPrompt") and node.Enabled and type(fireproximityprompt) == "function" then
+            pcall(fireproximityprompt, node)
+            fired = true
+        end
+    end
+    if type(firetouchinterest) == "function" then
+        local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            pcall(firetouchinterest, hrp, part, 0)
+            pcall(firetouchinterest, hrp, part, 1)
+            fired = true
+        end
+    end
+    return fired
+end
+
+local _tpPickupBusy = false
+local function TeleportPickupMedkitCola()
+    if _tpPickupBusy then return end
+    local char = LocalPlayer.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    _tpPickupBusy = true
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local home = hrp.CFrame
+            local med = findMapItem("medkit") or findMapItem("med kit")
+            if med and hrp.Parent then
+                hrp.CFrame = CFrame.new(med.Position + Vector3.new(0, 3, 0))
+                task.wait(0.12)
+                fireItemPromptNear(med)
+                task.wait(0.25)
+            end
+            local cola = findMapItem("bloxy cola") or findMapItem("bloxycola") or findMapItem("cola")
+            if cola and hrp.Parent then
+                hrp.CFrame = CFrame.new(cola.Position + Vector3.new(0, 3, 0))
+                task.wait(0.12)
+                fireItemPromptNear(cola)
+                task.wait(0.25)
+            end
+            if hrp.Parent then
+                hrp.CFrame = home
+            end
+        end)
+        _tpPickupBusy = false
+        if not ok then
+            warn("[Glory Hub] Teleport pickup failed:", err)
+        end
+    end)
+end
+
+TabItems:CreateButton({
+    name = "TP Pickup Medkit + Cola",
+    callback = function()
+        TeleportPickupMedkitCola()
+    end,
+})
+
 TabItems:CreateToggle({
     name = "Auto Pickup", flag = "AutoPickup",
     callback = function(v)
@@ -3041,7 +2715,6 @@ local function GS_Disable()
     GS.generation = GS.generation + 1
 end
 
-local TabGen = Window:CreateTab({ name = "Auto Gen", icon = 0 })
 TabGen:CreateSection("Auto Generator")
 TabGen:CreateToggle({
     name = "Enable Auto Gen",
