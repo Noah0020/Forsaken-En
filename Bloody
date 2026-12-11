@@ -35,6 +35,8 @@ local Window = Rayfield:CreateWindow({
 _G.BlockMode        = "Guest 1337"
 _G.AutoBlockEnabled = false
 _G.AutoBlockMode    = "Ids"  -- "Ids" | "Names" (only one active; both wired to Box)
+_G.AutoBlockM1      = true
+_G.M1Range          = 12
 _G.ShowSuccessHitbox = true
 _G.ShowSuccessOutline = true
 _G.ShowOutline         = true
@@ -253,26 +255,55 @@ local AttackAnimations = IdSet({
     "189401817455420","190310706546861","191219595638202","192128484729543"
 })
 
+-- Event-driven, case-insensitive attack name filter (Names mode)
+-- "PERFORATING", "perforating", "CarvingSlash", "CARVING_SLASH" all match
 _G.BlockAbilityNames = {
-    "PERFORATING",
-    "LACERATE",
-    "EVISCERATE",
-    "CARVING SLASH",
-    "STAB",
-    "TAG",
-    "SLASH",
-    "ENRAGED SLASH",
+    "PERFORATING", "LACERATE", "EVISCERATE", "CARVING SLASH",
+    "STAB", "TAG", "SLASH", "ENRAGED SLASH",
+    -- M1 / generic attack hints
+    "M1", "BASIC", "SWING", "WHOOSH", "ATTACK",
 }
-local BLOCK_NAMES_LOWER = {}
-for _, name in ipairs(_G.BlockAbilityNames) do BLOCK_NAMES_LOWER[name:lower()] = true end
+
+local function normName(s)
+    return (tostring(s):lower():gsub("[%s_%-]", ""))
+end
+
+local ATTACK_PATTERNS = {}
+for _, n in ipairs(_G.BlockAbilityNames) do
+    ATTACK_PATTERNS[normName(n)] = true
+end
 
 local function nameMatchesBlock(raw)
     if type(raw) ~= "string" or raw == "" then return false end
-    local name = raw:lower()
-    for blockName in pairs(BLOCK_NAMES_LOWER) do
-        if name:find(blockName, 1, true) then return true end
+    local n = normName(raw)
+    if n == "" then return false end
+    for p in pairs(ATTACK_PATTERNS) do
+        if n:find(p, 1, true) then return true end
     end
     return false
+end
+-- alias used by Forsaken-style callers
+local matchesAttack = nameMatchesBlock
+
+local NON_COMBAT_ANIM = {
+    idle=true, walk=true, run=true, jump=true, fall=true, sprint=true,
+    crouch=true, look=true, turn=true, swim=true, climb=true,
+    death=true, stun=true, pose=true, emote=true,
+}
+local function isNonCombatAnim(name)
+    if type(name) ~= "string" then return false end
+    local l = name:lower()
+    for p in pairs(NON_COMBAT_ANIM) do
+        if l:find(p, 1, true) then return true end
+    end
+    return false
+end
+
+local function nearPlayerForM1(char)
+    local a = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("RootPart"))
+    local b = LocalPlayer.Character and (LocalPlayer.Character:FindFirstChild("HumanoidRootPart") or LocalPlayer.Character:FindFirstChild("RootPart"))
+    if not a or not b then return false end
+    return (a.Position - b.Position).Magnitude <= (tonumber(_G.M1Range) or 12)
 end
 
 local BLOCK_ANIM_IDS, BLOCK_SOUND_IDS = {}, {}
@@ -374,7 +405,7 @@ end
 local function ab_hookKiller(killer)
     if not killer or not killer:IsA("Model") then return end
     if ABDetect.hooked[killer] then return end
-    local data = { conns = {}, sounds = setmetatable({}, {__mode="k"}), animator = nil }
+    local data = { conns = {}, sounds = setmetatable({}, {__mode="k"}), animator = nil, lastAlu = killer:GetAttribute("AbilityLastUsed") or 0 }
     ABDetect.hooked[killer] = data
     local function add(c) data.conns[#data.conns+1] = c; return c end
 
@@ -384,57 +415,77 @@ local function ab_hookKiller(killer)
         if data.animator == an then return end
         data.animator = an
         add(an.AnimationPlayed:Connect(function(track)
-            if not _G.AutoBlockEnabled or KillerState.isKiller then return end
-            local id = track and track.Animation and tostring(track.Animation.AnimationId):match("%d+")
-            if not id then return end
+            if not _G.AutoBlockEnabled or isPlayerKillerSafe() then return end
             local mode = _G.AutoBlockMode
-            if mode == "Ids" and AttackAnimations[id] then
-                triggerAB(killer, "AnimId", "Ids")
-            elseif mode == "Names" and BLOCK_ANIM_IDS[id] then
+            local animation = track and track.Animation
+            local id = animation and tostring(animation.AnimationId):match("%d+")
+            local animName = animation and animation.Name or ""
+
+            if mode == "Ids" then
+                if id and AttackAnimations[id] then
+                    triggerAB(killer, "AnimId", "Ids")
+                end
+                return
+            end
+
+            if mode ~= "Names" then return end
+
+            -- Names: config-scanned anim id OR name pattern match
+            if (id and BLOCK_ANIM_IDS[id]) or matchesAttack(animName) or (id and matchesAttack(id)) then
                 triggerAB(killer, "AnimName", "Names")
+                return
+            end
+
+            -- M1 proximity fallback: non-idle anim while in melee range
+            if _G.AutoBlockM1 ~= false and not isNonCombatAnim(animName) and nearPlayerForM1(killer) then
+                triggerAB(killer, "AnimM1", "Names")
             end
         end))
     end
     hookAnimator()
-    add(killer.DescendantAdded:Connect(function(d)
-        if d:IsA("Humanoid") or d:IsA("Animator") then task.defer(hookAnimator)
-        elseif d:IsA("Sound") then task.defer(function()
-            if data.sounds[d] then return end
-            data.sounds[d] = true
-            local function check()
-                if not _G.AutoBlockEnabled or KillerState.isKiller then return end
-                local id = tostring(d.SoundId):match("%d+"); if not id then return end
-                local mode = _G.AutoBlockMode
-                if mode == "Ids" and AttackSounds[id] then triggerAB(killer, "SoundId", "Ids")
-                elseif mode == "Names" and BLOCK_SOUND_IDS[id] then triggerAB(killer, "SoundName", "Names")
-                end
+
+    local function hookOneSound(d)
+        if not d:IsA("Sound") or data.sounds[d] then return end
+        data.sounds[d] = true
+        local function check()
+            if not _G.AutoBlockEnabled or isPlayerKillerSafe() then return end
+            local mode = _G.AutoBlockMode
+            local id = tostring(d.SoundId):match("%d+")
+            if mode == "Ids" then
+                if id and AttackSounds[id] then triggerAB(killer, "SoundId", "Ids") end
+                return
             end
-            add(d.Played:Connect(check))
-            add(d:GetPropertyChangedSignal("IsPlaying"):Connect(function() if d.IsPlaying then check() end end))
-            if d.IsPlaying then task.defer(check) end
-        end) end
+            if mode ~= "Names" then return end
+            -- Names: scanned sound id OR normalized sound name
+            if (id and BLOCK_SOUND_IDS[id]) or matchesAttack(d.Name) then
+                triggerAB(killer, "SoundName", "Names")
+            end
+        end
+        add(d.Played:Connect(check))
+        add(d:GetPropertyChangedSignal("IsPlaying"):Connect(function()
+            if d.IsPlaying then check() end
+        end))
+        if d.IsPlaying then task.defer(check) end
+    end
+
+    add(killer.DescendantAdded:Connect(function(d)
+        if d:IsA("Humanoid") or d:IsA("Animator") then
+            task.defer(hookAnimator)
+        elseif d:IsA("Sound") then
+            task.defer(hookOneSound, d)
+        end
     end))
     for _, d in ipairs(killer:GetDescendants()) do
-        if d:IsA("Sound") then
-            data.sounds[d] = true
-            local function check()
-                if not _G.AutoBlockEnabled or KillerState.isKiller then return end
-                local id = tostring(d.SoundId):match("%d+"); if not id then return end
-                local mode = _G.AutoBlockMode
-                if mode == "Ids" and AttackSounds[id] then triggerAB(killer, "SoundId", "Ids")
-                elseif mode == "Names" and BLOCK_SOUND_IDS[id] then triggerAB(killer, "SoundName", "Names")
-                end
-            end
-            add(d.Played:Connect(check))
-            add(d:GetPropertyChangedSignal("IsPlaying"):Connect(function() if d.IsPlaying then check() end end))
-        end
+        if d:IsA("Sound") then hookOneSound(d) end
     end
-    -- Names: ability attribute name changes
-    -- Names-only: Vortex ability attribute detection
+
+    -- Names: ability attribute signals (only when value looks like an attack name,
+    -- or AbilityLastUsed actually increases — avoids bait spam)
     local lastSig = nil
+    local ATTRS = {"AbilityName","LastAbility","CurrentAbility","LastAbilityName","Ability","CurrentAttack"}
     local function abilitySignature()
         local values = {}
-        for _, attribute in ipairs({"AbilityName","LastAbility","CurrentAbility","LastAbilityName","AbilityUsed","Ability","CurrentAttack"}) do
+        for _, attribute in ipairs(ATTRS) do
             values[#values+1] = tostring(killer:GetAttribute(attribute) or "")
         end
         return table.concat(values, "|")
@@ -442,20 +493,39 @@ local function ab_hookKiller(killer)
     lastSig = abilitySignature()
     local function onAbilityChange()
         if _G.AutoBlockMode ~= "Names" or not _G.AutoBlockEnabled or isPlayerKillerSafe() then return end
+        local alu = killer:GetAttribute("AbilityLastUsed") or 0
+        if type(alu) == "number" and alu > (data.lastAlu or 0) then
+            data.lastAlu = alu
+            -- only if current ability name matches, or no name attrs set
+            local matched = false
+            local anyName = false
+            for _, attribute in ipairs(ATTRS) do
+                local val = killer:GetAttribute(attribute)
+                if type(val) == "string" and val ~= "" then
+                    anyName = true
+                    if matchesAttack(val) then matched = true; break end
+                end
+            end
+            if matched or not anyName then
+                triggerAB(killer, "AttrInc", "Names")
+            end
+            return
+        end
         local signature = abilitySignature()
         if signature == lastSig then return end
         lastSig = signature
-        for _, attribute in ipairs({"AbilityName","LastAbility","CurrentAbility","LastAbilityName","AbilityUsed","Ability","CurrentAttack"}) do
+        for _, attribute in ipairs(ATTRS) do
             local val = killer:GetAttribute(attribute)
-            if type(val) == "string" and nameMatchesBlock(val) then
+            if type(val) == "string" and matchesAttack(val) then
                 triggerAB(killer, "Ability", "Names")
                 break
             end
         end
     end
-    for _, attr in ipairs({"AbilityName","LastAbility","CurrentAbility","LastAbilityName","AbilityUsed","Ability","CurrentAttack"}) do
+    for _, attr in ipairs({"AbilityLastUsed","AbilitiesUsed","AbilityName","LastAbility","CurrentAbility","LastAbilityName","Ability","CurrentAttack"}) do
         add(killer:GetAttributeChangedSignal(attr):Connect(onAbilityChange))
     end
+
     add(killer.AncestryChanged:Connect(function(_, p) if not p then ab_unhook(killer) end end))
 end
 
@@ -483,8 +553,13 @@ function StartABDetect()
     -- light rescan of assets periodically (not every frame)
     ABDetect.scanConn = task.spawn(function()
         while ABDetect.running do
-            task.wait(8)
-            if ABDetect.running and _G.AutoBlockMode == "Names" then pcall(scanAllKillerAssets) end
+            task.wait(20)
+            if ABDetect.running and _G.AutoBlockMode == "Names" then
+                -- only rescan if maps look empty
+                local n = 0
+                for _ in pairs(BLOCK_SOUND_IDS) do n += 1; break end
+                if n == 0 then pcall(scanAllKillerAssets) end
+            end
         end
     end)
 end
@@ -521,11 +596,13 @@ local function v23()
     return nil
 end
 
+_G.FireBlock = nil -- set after v26 defined
 local function v26()
     local v27 = v23(); if not v27 then return end
     local v28 = _G.BlockMode == "007n7" and "\3\5\0\0\0Clone" or "\3\5\0\0\0Block"
     pcall(function() v27:FireServer(unpack({ "UseActorAbility", { buffer.fromstring(v28) } })) end)
 end
+_G.FireBlock = v26
 
 local function v29()
     local v30 = v23()
@@ -727,7 +804,8 @@ function v49(killer)
     local session = { part = part, conn = nil, fired = false }
     BoxSessions[killer] = session
 
-    session.conn = RunService.RenderStepped:Connect(function()
+    -- Heartbeat is enough for hit checks; only update visual CF when shown
+    session.conn = RunService.Heartbeat:Connect(function()
         if session.fired then return end
         if not killer.Parent or (tick() - startT) >= duration then
             DestroyBoxSession(killer)
@@ -1160,7 +1238,14 @@ local function updateESP()
         end
     end end
 end
-task.spawn(function() while INSTANCE_ALIVE do task.wait(0.5); pcall(updateESP) end end)
+task.spawn(function()
+    while INSTANCE_ALIVE do
+        task.wait(0.75)
+        if ESP_Settings.killerESP or ESP_Settings.survivorESP then
+            pcall(updateESP)
+        end
+    end
+end)
 
 local ObjectESPData = {}
 local DummyNames = {
@@ -1296,11 +1381,19 @@ local function updateObjectsESP()
         end
     end
 end
+local function anyObjectESPOn()
+    local s = ESPSettings
+    return s.generatorESP or s.itemESP or s.pizzaEsp or s.pizzaDeliveryEsp
+        or s.zombieEsp or s.taphTripwireEsp or s.tripMineEsp or s.twoTimeRespawnEsp
+        or s.graffitiEsp or s.azureGroundBulbESP or s.azureVineESP
+end
 task.spawn(function()
     while INSTANCE_ALIVE do
-        task.wait(0.5)
-        if not Camera then Camera = Workspace.CurrentCamera end
-        pcall(updateObjectsESP)
+        task.wait(anyObjectESPOn() and 0.8 or 2)
+        if anyObjectESPOn() then
+            if not Camera then Camera = Workspace.CurrentCamera end
+            pcall(updateObjectsESP)
+        end
     end
 end)
 
@@ -1345,8 +1438,9 @@ local function v124()
     end)
 end
 
--- Missing processor: actually fire 404 / Raging when tracked sounds are active
+-- Fire 404 / Raging when tracked sounds are active (skip work when both off)
 RunService.Heartbeat:Connect(function()
+    if not t5.Enabled and not t11.Enabled then return end
     local myHrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
     if not myHrp then return end
     if t5.Enabled then
@@ -1415,13 +1509,35 @@ local function hookSound(s)
     s:GetPropertyChangedSignal("IsPlaying"):Connect(function()
         if s.IsPlaying then onPlay() else t9[s]=nil; t13[s]=nil end
     end)
-    s:GetPropertyChangedSignal("Playing"):Connect(function()
-        if not s.Playing then t9[s]=nil; t13[s]=nil end
-    end)
-    if s.IsPlaying or s.Playing then task.defer(onPlay) end
+    if s.IsPlaying then task.defer(onPlay) end
 end
-for _, d in ipairs(workspace:GetDescendants()) do hookSound(d) end
-workspace.DescendantAdded:Connect(hookSound)
+-- Only watch survivor/killer folders (not entire Workspace) for 404/Raging sounds
+local function mount404Folder(folder)
+    if not folder then return end
+    for _, d in ipairs(folder:GetDescendants()) do
+        if d:IsA("Sound") then task.defer(hookSound, d) end
+    end
+    folder.DescendantAdded:Connect(function(d)
+        if d:IsA("Sound") then task.defer(hookSound, d) end
+    end)
+end
+local function mount404Roots()
+    local pf = Workspace:FindFirstChild("Players")
+    if not pf then return end
+    for _, name in ipairs({"Survivors", "Killers"}) do
+        local f = pf:FindFirstChild(name)
+        if f then mount404Folder(f) end
+    end
+    pf.ChildAdded:Connect(function(c)
+        if c.Name == "Survivors" or c.Name == "Killers" then
+            task.defer(mount404Folder, c)
+        end
+    end)
+end
+task.defer(mount404Roots)
+Workspace.ChildAdded:Connect(function(c)
+    if c.Name == "Players" then task.defer(mount404Roots) end
+end)
 
 -- ══════════════════════════════════════════════════════════════
 -- TABS
@@ -1468,6 +1584,20 @@ TabBlock:CreateDropdown({
             pcall(SyncABDetect)
         end
     end,
+})
+TabBlock:CreateToggle({
+    name = "M1 Proximity Fallback (Names)",
+    flag = "AutoBlockM1",
+    value = true,
+    callback = function(v) _G.AutoBlockM1 = v and true or false end,
+})
+TabBlock:CreateSlider({
+    name = "M1 Range",
+    range = {4, 30},
+    increment = 1,
+    value = 12,
+    flag = "M1Range",
+    callback = function(v) _G.M1Range = tonumber(v) or 12 end,
 })
 TabBlock:CreateDropdown({
     name = "Block Ability", options = { "Guest 1337", "007n7" }, value = "Guest 1337", multiSelect = false,
@@ -1517,12 +1647,13 @@ local PingStatusText = TabBlock:CreateText({
 })
 task.spawn(function()
     while true do
-        task.wait(0.5)
+        task.wait(1)
+        if not _G.PingAdjustEnabled then
+            -- still show status occasionally
+        end
         local ok, text = pcall(UpdatePingStatus)
         if ok and text and PingStatusText then
-            pcall(function()
-                PingStatusText:Set(tostring(text))
-            end)
+            pcall(function() PingStatusText:Set(tostring(text)) end)
         end
     end
 end)
@@ -1832,29 +1963,28 @@ TabItems:CreateToggle({
             local last = 0
             RunService.Heartbeat:Connect(function()
                 if not Workspace:GetAttribute("AutoPickupEnabled") then return end
-                local now = os.clock(); if now - last < 0.12 then return end; last = now
+                local now = os.clock(); if now - last < 0.28 then return end; last = now
                 local c = LocalPlayer.Character; local r = c and c:FindFirstChild("HumanoidRootPart")
                 local h = c and c:FindFirstChildOfClass("Humanoid")
                 if not r or not h or h.Health <= 0 then return end
                 local pickupCandy = Workspace:GetAttribute("PickupCandyEnabled") and (ReplicatedStorage:FindFirstChild("C00lCandyClientBinder", true) ~= nil)
-                local roots = {}; if inGame then table.insert(roots, inGame) end; table.insert(roots, Workspace)
+                -- Prefer InGame map only (avoid full Workspace scan)
+                local roots = {}
+                if inGame then roots[1] = inGame else roots[1] = Workspace end
+                local rpos = r.Position
                 for _, cont in ipairs(roots) do
                     for _, obj in ipairs(cont:GetDescendants()) do
-                        if obj and obj.Parent then
-                            if obj:IsA("Tool") and not obj:GetAttribute("JustDropped") then
-                                local hnd = obj:FindFirstChild("Handle") or obj:FindFirstChildWhichIsA("BasePart", true)
-                                if hnd and (hnd.Position - r.Position).Magnitude <= 14 then h:EquipTool(obj) end
-                            elseif obj:IsA("ProximityPrompt") and obj.Enabled then
-                                local p = obj.Parent
-                                local part = p and (p:IsA("BasePart") and p or (p:IsA("Model") and (p.PrimaryPart or p:FindFirstChildWhichIsA("BasePart", true))))
+                        if not (obj and obj.Parent) then continue end
+                        if obj:IsA("Tool") and not obj:GetAttribute("JustDropped") then
+                            local hnd = obj:FindFirstChild("Handle")
+                            if hnd and (hnd.Position - rpos).Magnitude <= 14 then h:EquipTool(obj) end
+                        elseif obj:IsA("ProximityPrompt") and obj.Enabled then
+                            local p = obj.Parent
+                            local part = p and (p:IsA("BasePart") and p or (p:IsA("Model") and (p.PrimaryPart or p:FindFirstChildWhichIsA("BasePart"))))
+                            if part and (part.Position - rpos).Magnitude <= (obj.MaxActivationDistance + 4) then
                                 local isCandy = tostring(p and p.Name or ""):lower():find("candy") ~= nil
-                                if part and (part.Position - r.Position).Magnitude <= (obj.MaxActivationDistance + 4) then
-                                    if (not isCandy or pickupCandy) and type(fireproximityprompt) == "function" then pcall(fireproximityprompt, obj) end
-                                end
-                            elseif pickupCandy and obj.Name:lower():find("candy") then
-                                local part = obj:IsA("BasePart") and obj or (obj:IsA("Model") and (obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)))
-                                if part and (part.Position - r.Position).Magnitude <= 14 and type(firetouchinterest) == "function" then
-                                    pcall(firetouchinterest, r, part, 0); pcall(firetouchinterest, r, part, 1)
+                                if (not isCandy or pickupCandy) and type(fireproximityprompt) == "function" then
+                                    pcall(fireproximityprompt, obj)
                                 end
                             end
                         end
@@ -2385,7 +2515,6 @@ TabMist:CreateDropdown({
 })
 TabMist:CreateToggle({ name = "Fullbright", flag = "Fullbright", value = _G.Fullbright, callback = function(v) _G.Fullbright = v end })
 TabMist:CreateToggle({ name = "No Fog",     flag = "NoFog",     value = _G.NoFog,     callback = function(v) _G.NoFog = v end })
-TabMist:CreateToggle({ name = "FPS Boost",  flag = "FpsBoost",  callback = function(v) v208(v) end })
 TabMist:CreateToggle({
     name = "Show Chat", flag = "ShowChat",
     callback = function(Value)
@@ -2421,8 +2550,17 @@ end
 -- ══════════════════════════════════════════════════════════════
 -- HEARTBEAT (Auto Block + tracking + lighting)
 -- ══════════════════════════════════════════════════════════════
-RunService.Heartbeat:Connect(function()
-    if _G.AutoBlockEnabled then pcall(AttrHeartbeat) end
+local _attrHBAcc = 0
+local _lightAcc = 0
+RunService.Heartbeat:Connect(function(dt)
+    -- Attr path only needs ~30Hz, not every physics step
+    if _G.AutoBlockEnabled and _G.AutoBlockMode == "Names" then
+        _attrHBAcc += dt
+        if _attrHBAcc >= 0.033 then
+            _attrHBAcc = 0
+            pcall(AttrHeartbeat)
+        end
+    end
 
     local char = LocalPlayer.Character
     local myHrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -2449,14 +2587,17 @@ RunService.Heartbeat:Connect(function()
         end
     end
 
-    if _G.Fullbright then
-        Lighting.Brightness = _G.Brightness > 0 and _G.Brightness or 2
-        Lighting.GlobalShadows = false
-        if _G.NoFog then Lighting.FogEnd = 100000 end
-    else
-        Lighting.Brightness = _G.Brightness
-        Lighting.GlobalShadows = _G.GlobalShadows
-        if _G.NoFog then Lighting.FogEnd = 100000 end
+    -- Lighting at ~5Hz is enough
+    _lightAcc += dt
+    if _lightAcc >= 0.2 then
+        _lightAcc = 0
+        if _G.Fullbright then
+            Lighting.Brightness = _G.Brightness > 0 and _G.Brightness or 2
+            Lighting.GlobalShadows = false
+            if _G.NoFog then Lighting.FogEnd = 100000 end
+        elseif _G.NoFog then
+            Lighting.FogEnd = 100000
+        end
     end
 end)
 
@@ -2474,33 +2615,6 @@ RunService.Heartbeat:Connect(function()
     end
 end)
 
--- FPS Boost helper
-local u205 = false
-local t18 = {}
-local function v207(p)
-    if not (p:IsA("BasePart") or p:IsA("Decal") or p:IsA("Texture")) then return end
-    if LocalPlayer.Character and p:IsDescendantOf(LocalPlayer.Character) then return end
-    if u205 then
-        if p:IsA("BasePart") then
-            t18[p] = { Material = p.Material, Reflectance = p.Reflectance }
-            p.Material = Enum.Material.SmoothPlastic; p.Reflectance = 0
-        elseif (p:IsA("Decal") or p:IsA("Texture")) and p.Name ~= "face" then
-            t18[p] = { Transparency = p.Transparency }; p.Transparency = 1
-        end
-    end
-end
-workspace.DescendantAdded:Connect(function(d) if u205 then task.wait(0.1); v207(d) end end)
-function v208(on)
-    u205 = on
-    if on then
-        pcall(function() settings().Rendering.QualityLevel = 1 end)
-        for _, d in ipairs(game:GetDescendants()) do v207(d) end
-    else
-        pcall(function() settings().Rendering.QualityLevel = 0 end)
-        for k, v in pairs(t18) do if k and k.Parent then for k2, v2 in pairs(v) do pcall(function() k[k2] = v2 end) end end end
-        t18 = {}
-    end
-end
 
 -- ══════════════════════════════════════════════════════════════
 -- NOTIFY
