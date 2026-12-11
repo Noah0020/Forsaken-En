@@ -444,7 +444,8 @@ local function ab_hookKiller(killer)
             local animName = animation and animation.Name or ""
 
             if mode == "Ids" then
-                if id and AttackAnimations[id] then
+                local full = animation and tostring(animation.AnimationId) or ""
+                if (id and AttackAnimations[id]) or AttackAnimations[full] then
                     triggerAB(killer, "AnimId", "Ids")
                 end
                 return
@@ -466,22 +467,39 @@ local function ab_hookKiller(killer)
     end
     hookAnimator()
 
+    local function soundMatchesIds(d)
+        if not d or not d:IsA("Sound") then return false end
+        local sid = tostring(d.SoundId or "")
+        local id = sid:match("%d+")
+        return (id and AttackSounds[id]) or AttackSounds[sid] or false
+    end
+    local function soundMatchesNames(d)
+        if not d or not d:IsA("Sound") then return false end
+        local sid = tostring(d.SoundId or "")
+        local id = sid:match("%d+")
+        if id and BLOCK_SOUND_IDS[id] then return true end
+        if matchesAttack(d.Name) then return true end
+        return false
+    end
+    local function onIdsSound(d, why)
+        if not _G.AutoBlockEnabled or isPlayerKillerSafe() then return end
+        if _G.AutoBlockMode ~= "Ids" then return end
+        if not soundMatchesIds(d) then return end
+        -- GAB pattern: attack SFX often appear as new instances; fire immediately
+        triggerAB(killer, why or "SoundId", "Ids")
+    end
     local function hookOneSound(d)
         if not d:IsA("Sound") or data.sounds[d] then return end
         data.sounds[d] = true
         local function check()
             if not _G.AutoBlockEnabled or isPlayerKillerSafe() then return end
             local mode = _G.AutoBlockMode
-            local id = tostring(d.SoundId):match("%d+")
             if mode == "Ids" then
-                if id and AttackSounds[id] then
-                    triggerAB(killer, "SoundId", "Ids")
-                end
+                onIdsSound(d, "SoundPlay")
                 return
             end
             if mode ~= "Names" then return end
-            -- Names: scanned sound id OR normalized sound name
-            if (id and BLOCK_SOUND_IDS[id]) or matchesAttack(d.Name) then
+            if soundMatchesNames(d) then
                 triggerAB(killer, "SoundName", "Names")
             end
         end
@@ -489,14 +507,24 @@ local function ab_hookKiller(killer)
         add(d:GetPropertyChangedSignal("IsPlaying"):Connect(function()
             if d.IsPlaying then check() end
         end))
+        add(d:GetPropertyChangedSignal("SoundId"):Connect(function()
+            if d.IsPlaying or d.Playing then check() end
+        end))
         if d.IsPlaying then task.defer(check) end
     end
 
+    -- Instant: new Sound descendants (GAB DescendantAdded path) — no defer delay
     add(killer.DescendantAdded:Connect(function(d)
         if d:IsA("Humanoid") or d:IsA("Animator") then
             task.defer(hookAnimator)
         elseif d:IsA("Sound") then
-            task.defer(hookOneSound, d)
+            -- fire Ids match synchronously before the sound may despawn
+            if _G.AutoBlockEnabled and _G.AutoBlockMode == "Ids" and not isPlayerKillerSafe() then
+                if soundMatchesIds(d) then
+                    triggerAB(killer, "SoundAdd", "Ids")
+                end
+            end
+            hookOneSound(d)
         end
     end))
     for _, d in ipairs(killer:GetDescendants()) do
@@ -562,8 +590,9 @@ function StartABDetect()
         for _, k in ipairs(kf:GetChildren()) do if k:IsA("Model") then ab_hookKiller(k) end end
         if ABDetect.folderConn then pcall(function() ABDetect.folderConn:Disconnect() end) end
         ABDetect.folderConn = kf.ChildAdded:Connect(function(ch)
-            task.wait(0.1)
-            if ABDetect.running and ch:IsA("Model") then ab_hookKiller(ch) end
+            if ABDetect.running and ch:IsA("Model") then
+                task.defer(ab_hookKiller, ch)
+            end
         end)
     end
     local pf = Workspace:FindFirstChild("Players")
@@ -607,6 +636,57 @@ end
 
 
 
+
+-- ══════════════════════════════════════════════════════════════
+-- OPTIMIZER — adaptive quality when FPS/ping is rough
+-- ══════════════════════════════════════════════════════════════
+local Optimizer = {
+    enabled = true,
+    level = 0,          -- 0 normal, 1 light, 2 heavy
+    lastFpsCheck = 0,
+    fps = 60,
+    _acc = 0,
+    _frames = 0,
+}
+local function Optimizer_Tick(dt)
+    if not Optimizer.enabled then
+        Optimizer.level = 0
+        return
+    end
+    Optimizer._acc += dt
+    Optimizer._frames += 1
+    if Optimizer._acc >= 1 then
+        Optimizer.fps = Optimizer._frames / Optimizer._acc
+        Optimizer._acc = 0
+        Optimizer._frames = 0
+        local ping = _G.PingMs or 0
+        if Optimizer.fps < 35 or ping > 250 then
+            Optimizer.level = 2
+        elseif Optimizer.fps < 50 or ping > 150 then
+            Optimizer.level = 1
+        else
+            Optimizer.level = 0
+        end
+    end
+end
+RunService.Heartbeat:Connect(Optimizer_Tick)
+
+-- helpers used by heavy systems
+local function Opt_ShouldSkipVisual()
+    return Optimizer.level >= 2
+end
+local function Opt_ESPInterval()
+    if Optimizer.level >= 2 then return 1.5 end
+    if Optimizer.level >= 1 then return 1.0 end
+    return 0.75
+end
+local function Opt_BoxCheckBudget()
+    -- max concurrent box sessions under load
+    if Optimizer.level >= 2 then return 1 end
+    if Optimizer.level >= 1 then return 2 end
+    return 4
+end
+
 -- ══════════════════════════════════════════════════════════════
 -- REMOTE HELPERS
 -- ══════════════════════════════════════════════════════════════
@@ -623,8 +703,19 @@ end
 _G.FireBlock = nil -- set after v26 defined
 local function v26()
     local v27 = v23(); if not v27 then return end
-    local v28 = _G.BlockMode == "007n7" and "\3\5\0\0\0Clone" or "\3\5\0\0\0Block"
-    pcall(function() v27:FireServer(unpack({ "UseActorAbility", { buffer.fromstring(v28) } })) end)
+    local ability = (_G.BlockMode == "007n7") and "Clone" or "Block"
+    -- Primary: length-prefixed buffer (game native)
+    local payload = "\3" .. string.char(#ability) .. "\0\0\0" .. ability
+    local ok = pcall(function()
+        v27:FireServer(unpack({ "UseActorAbility", { buffer.fromstring(payload) } }))
+    end)
+    -- Fallback: plain table form used by GAB/RFS (some builds accept this)
+    if not ok then
+        pcall(function() v27:FireServer("UseActorAbility", { ability }) end)
+    else
+        -- also fire table form once for max compatibility (harmless if ignored)
+        pcall(function() v27:FireServer("UseActorAbility", { ability }) end)
+    end
 end
 _G.FireBlock = v26
 
@@ -800,6 +891,18 @@ function v49(killer)
     if not killer or not killer.Parent then return end
     if KillerState.isKiller then return end
     if not _G.AutoBlockEnabled then return end
+    -- under load, only keep a budget of live sessions
+    do
+        local n = 0
+        for _ in pairs(BoxSessions) do n += 1 end
+        local budget = Opt_BoxCheckBudget and Opt_BoxCheckBudget() or 4
+        if n >= budget and not BoxSessions[killer] then
+            -- drop oldest-looking session
+            for k in pairs(BoxSessions) do
+                if k ~= killer then DestroyBoxSession(k); break end
+            end
+        end
+    end
 
     local kPart = killer:FindFirstChild("QueryHitbox")
         or killer:FindFirstChild("HumanoidRootPart")
@@ -846,7 +949,7 @@ function v49(killer)
     local startT = tick()
     local part = nil
 
-    if _G.ShowHitboxVisual then
+    if _G.ShowHitboxVisual and not Opt_ShouldSkipVisual() then
         part = Instance.new("Part")
         part.Name = "AutoBlockHitbox_Frame"
         part.Transparency = tonumber(_G.HitboxTransparency) or 0.5
@@ -1321,7 +1424,7 @@ local function updateESP()
 end
 task.spawn(function()
     while INSTANCE_ALIVE do
-        task.wait(0.75)
+        task.wait((Opt_ESPInterval and Opt_ESPInterval()) or 0.75)
         if ESP_Settings.killerESP or ESP_Settings.survivorESP then
             pcall(updateESP)
         end
@@ -3383,6 +3486,12 @@ TabMist:CreateDropdown({
             end
         end)
     end,
+})
+TabMist:CreateToggle({
+    name = "Performance Optimizer",
+    flag = "PerfOpt",
+    value = true,
+    callback = function(v) Optimizer.enabled = v and true or false; if not v then Optimizer.level = 0 end end,
 })
 TabMist:CreateToggle({ name = "Fullbright", flag = "Fullbright", value = _G.Fullbright, callback = function(v) _G.Fullbright = v end })
 TabMist:CreateToggle({ name = "No Fog",     flag = "NoFog",     value = _G.NoFog,     callback = function(v) _G.NoFog = v end })
