@@ -37,8 +37,6 @@ _G.AutoBlockEnabled = false
 _G.AutoBlockMode    = "Ids"  -- "Ids" | "Names" (only one active; both wired to Box)
 _G.AutoBlockM1      = true
 _G.M1Range          = 12
-_G.IdBlockRange     = 15
-_G.IdFacingDot      = 0.3  -- killer must be roughly facing you
 _G.ShowSuccessHitbox = true
 _G.ShowSuccessOutline = true
 _G.ShowOutline         = true
@@ -60,7 +58,7 @@ _G.HitboxScale      = 1
 _G.HitboxOffset     = -1.4
 _G.HitboxColor      = Color3.fromRGB(255, 255, 255)
 _G.ShowHitboxVisual = true
-_G.HitboxDuration   = 1.5
+_G.HitboxDuration   = 0.9
 _G.BlockDelay       = 0
 _G.PingAdjustEnabled = true
 _G.PingPredictMode   = "Automatic" -- "Automatic" | "Manual"
@@ -387,37 +385,26 @@ local blockDebounces = setmetatable({}, { __mode = "k" })
 local function isPlayerKillerSafe()
     return KillerState.isKiller == true
 end
--- Ids mode: only arm when within range AND killer is facing toward local player
-local function idBlockGate(killer)
-    local my = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-    local kr = killer and (killer:FindFirstChild("HumanoidRootPart") or killer:FindFirstChild("RootPart"))
-    if not my or not kr then return false end
-    local delta = my.Position - kr.Position
-    local dist = delta.Magnitude
-    if dist > (tonumber(_G.IdBlockRange) or 15) then return false end
-    if dist < 0.05 then return true end
-    local facing = kr.CFrame.LookVector:Dot(delta.Unit)
-    return facing >= (tonumber(_G.IdFacingDot) or 0.3)
-end
 local function blockDistanceOK(killer)
     local character = LocalPlayer.Character
     local myRoot = character and character:FindFirstChild("HumanoidRootPart")
     local killerRoot = killer and (killer:FindFirstChild("HumanoidRootPart") or killer:FindFirstChild("RootPart"))
     if not myRoot or not killerRoot then return false end
-    return (killerRoot.Position - myRoot.Position).Magnitude < 28
+    return (killerRoot.Position - myRoot.Position).Magnitude < 55
 end
 -- sourceTag: "Ids" or "Names" — only fire if that mode is selected
 local function triggerAB(killer, source, sourceTag)
     if not killer or not killer.Parent then return end
     if not _G.AutoBlockEnabled or isPlayerKillerSafe() then return end
-    if sourceTag and _G.AutoBlockMode ~= sourceTag then return end
+    -- hard mode lock: only the selected mode may fire
+    if not sourceTag or _G.AutoBlockMode ~= sourceTag then return end
     if not blockDistanceOK(killer) then return end
     local now = os.clock()
     blockDebounces[killer] = blockDebounces[killer] or {}
     local last = blockDebounces[killer][source] or 0
-    if now - last < 0.08 then return end
+    if now - last < 0.03 then return end -- faster re-arm for turn-ins
     blockDebounces[killer][source] = now
-    pcall(v49, killer) -- always through the box
+    pcall(v49, killer) -- ALWAYS through the box only
 end
 
 local DetectMode = {
@@ -457,7 +444,7 @@ local function ab_hookKiller(killer)
             local animName = animation and animation.Name or ""
 
             if mode == "Ids" then
-                if id and AttackAnimations[id] and idBlockGate(killer) then
+                if id and AttackAnimations[id] then
                     triggerAB(killer, "AnimId", "Ids")
                 end
                 return
@@ -487,7 +474,7 @@ local function ab_hookKiller(killer)
             local mode = _G.AutoBlockMode
             local id = tostring(d.SoundId):match("%d+")
             if mode == "Ids" then
-                if id and AttackSounds[id] and idBlockGate(killer) then
+                if id and AttackSounds[id] then
                     triggerAB(killer, "SoundId", "Ids")
                 end
                 return
@@ -654,20 +641,29 @@ local PARRY_BLOCK_SOUNDS = {
 local function AutoParry_FirePunch()
     pcall(v29) -- existing Punch remote
 end
+local function AutoParry_OnSound(sound)
+    if not AutoParry.enabled or KillerState.isKiller then return end
+    if not sound or not sound:IsA("Sound") then return end
+    local id = tostring(sound.SoundId):match("%d+")
+    if not (id and PARRY_BLOCK_SOUNDS[id]) then return end
+    task.delay(AutoParry.delay or 2, function()
+        if AutoParry.enabled and not KillerState.isKiller then
+            AutoParry_FirePunch()
+        end
+    end)
+end
 local function AutoParry_HookChar(char)
     if not char or AutoParry.hooked[char] then return end
     AutoParry.hooked[char] = true
-    char.DescendantAdded:Connect(function(obj)
-        if not AutoParry.enabled then return end
-        if not obj:IsA("Sound") then return end
-        local id = tostring(obj.SoundId):match("%d+")
-        if id and PARRY_BLOCK_SOUNDS[id] then
-            task.delay(AutoParry.delay or 2, function()
-                if AutoParry.enabled and not KillerState.isKiller then
-                    AutoParry_FirePunch()
-                end
-            end)
+    for _, d in ipairs(char:GetDescendants()) do
+        if d:IsA("Sound") then
+            d.Played:Connect(function() AutoParry_OnSound(d) end)
         end
+    end
+    char.DescendantAdded:Connect(function(obj)
+        if not obj:IsA("Sound") then return end
+        obj.Played:Connect(function() AutoParry_OnSound(obj) end)
+        if obj.IsPlaying then AutoParry_OnSound(obj) end
     end)
 end
 if LocalPlayer.Character then AutoParry_HookChar(LocalPlayer.Character) end
@@ -719,18 +715,21 @@ local sound_blockstart = {
 local _killerLookHist = {} -- [killer] = { look = Vector3, t = number }
 
 local function GetKillerPredictedCFrame(kPart, killer)
-    -- Track killer facing + velocity only (no lateral "side shift")
+    -- Aggressive facing + velocity prediction so turns still land in the box
     local now = tick()
     local look = kPart.CFrame.LookVector
     local hist = _killerLookHist[killer]
     local predLook = look
+    local predT = GetPredictSec()
     if hist then
-        local dt = math.clamp(now - hist.t, 1e-4, 0.2)
+        local dt = math.clamp(now - hist.t, 1e-4, 0.15)
         local delta = look - hist.look
-        local predT = GetPredictSec()
-        local extrap = look + delta * math.clamp(predT / dt, 0, 1.5) * 0.25
+        -- stronger extrapolate when killer is spinning/turning fast
+        local turnRate = delta.Magnitude / dt
+        local boost = math.clamp(turnRate * 0.35, 0, 2.5)
+        local extrap = look + delta * math.clamp((predT + 0.05) / dt, 0, 2.5) * (0.55 + boost * 0.15)
         if extrap.Magnitude > 0.05 then
-            predLook = look:Lerp(extrap.Unit, 0.35)
+            predLook = look:Lerp(extrap.Unit, math.clamp(0.55 + boost * 0.1, 0.4, 0.85))
             if predLook.Magnitude > 0.05 then predLook = predLook.Unit else predLook = look end
         end
     end
@@ -738,7 +737,8 @@ local function GetKillerPredictedCFrame(kPart, killer)
     local pos = kPart.Position
     local vel = Vector3.zero
     pcall(function() vel = kPart.AssemblyLinearVelocity end)
-    local predPos = pos + vel * GetPredictSec()
+    -- half-RTT + a small fixed pad so high-ping turns still catch
+    local predPos = pos + vel * (predT + 0.02)
     local right = predLook:Cross(Vector3.yAxis)
     if right.Magnitude < 0.05 then right = predLook:Cross(Vector3.xAxis) end
     right = right.Unit
@@ -1053,6 +1053,17 @@ LocalPlayer.CharacterAdded:Connect(function(c) task.wait(0.15); MonitorBlockSucc
 
 -- M1Ears removed — Ids uses AttackSounds/Anims, Names uses Vortex filtered detection
 
+HDT = { enabled = false, speed = 40, delay = 0.05, duration = 0.6, debounce = false, lastDamage = 0 }
+HDT_BIND = "HDT_MoveBind"
+HDT_ANIMS = {
+    ["72722244508749"] = true,
+    ["96959123077498"] = true,
+    ["95802026624883"] = true,
+    ["140671644163156"] = true,
+    ["100926346851492"] = true,
+}
+HDT_WC, HDT_CH, HDT_RT, HDT_CA = nil, nil, nil, nil
+
 function HDT_NearestKiller()
     local kf = Workspace:FindFirstChild("Players") and Workspace.Players:FindFirstChild("Killers"); if not kf then return nil end
     local c = LocalPlayer.Character; local mr = c and c:FindFirstChild("HumanoidRootPart"); if not mr then return nil end
@@ -1103,7 +1114,7 @@ function HDT_Dash(km)
 end
 
 function HDT_OnAnim(track)
-    if not HDT.enabled or HDT.debounce or KillerState.isKiller or tick() - HDT.lastDamage < 0.2 then return end
+    if not HDT.enabled or HDT.debounce or KillerState.isKiller or tick() - HDT.lastDamage < 0.05 then return end
     local id = track and track.Animation and tostring(track.Animation.AnimationId):match("%d+")
     if not id or not HDT_ANIMS[id] then return end
     local k = HDT_NearestKiller(); if not k then return end
@@ -1669,22 +1680,6 @@ TabBlock:CreateSlider({
     flag = "M1Range",
     callback = function(v) _G.M1Range = tonumber(v) or 12 end,
 })
-TabBlock:CreateSlider({
-    name = "Ids Range Detection",
-    range = {5, 40},
-    increment = 1,
-    value = 15,
-    flag = "IdBlockRange",
-    callback = function(v) _G.IdBlockRange = tonumber(v) or 15 end,
-})
-TabBlock:CreateSlider({
-    name = "Ids Facing (dot)",
-    range = {0, 1},
-    increment = 0.05,
-    value = 0.3,
-    flag = "IdFacingDot",
-    callback = function(v) _G.IdFacingDot = tonumber(v) or 0.3 end,
-})
 TabBlock:CreateDropdown({
     name = "Block Ability", options = { "Guest 1337", "007n7" }, value = "Guest 1337", multiSelect = false,
     callback = function(v) local c = type(v)=="table" and v[1] or v; if c then _G.BlockMode = c end end,
@@ -1743,6 +1738,20 @@ task.spawn(function()
         end
     end
 end)
+
+
+TabBlock:CreateSection("Auto Parry")
+TabBlock:CreateToggle({
+    name = "Auto Parry (Guest Punch)",
+    flag = "AutoParry",
+    value = false,
+    callback = function(v) AutoParry.enabled = v and true or false end,
+})
+TabBlock:CreateSlider({
+    name = "Parry Delay",
+    range = {0.5, 4}, increment = 0.1, value = 2, flag = "AutoParryDelay",
+    callback = function(v) AutoParry.delay = tonumber(v) or 2 end,
+})
 
 TabBlock:CreateSection("Box Hitbox")
 TabBlock:CreateToggle({
@@ -2133,18 +2142,6 @@ TabHDT:CreateSlider({ name = "Duration",       range = {0.1, 2}, increment = 0.0
 -- ══════════════════════════════════════════════════════════════
 -- KILLER TAB
 -- ══════════════════════════════════════════════════════════════
-TabKiller:CreateSection("Auto Parry")
-TabKiller:CreateToggle({
-    name = "Auto Parry (Guest Punch)",
-    flag = "AutoParry",
-    value = false,
-    callback = function(v) AutoParry.enabled = v and true or false end,
-})
-TabKiller:CreateSlider({
-    name = "Parry Delay",
-    range = {0.5, 4}, increment = 0.1, value = 2, flag = "AutoParryDelay",
-    callback = function(v) AutoParry.delay = tonumber(v) or 2 end,
-})
 TabKiller:CreateSection("Killer Abilities")
 TabKiller:CreateDropdown({
     name = "Select Auto Abilities",
@@ -2761,12 +2758,12 @@ TabSurvivor:CreateSlider({
 -- ══════════════════════════════════════════════════════════════
 local Mosquito = {
     enabled = false,
-    speed = 55,       -- studs/sec during lunge
+    speed = 42,       -- studs/sec during lunge (softer)
     offset = 3,       -- behind killer
     maxDist = 40,
     normalRange = 3,  -- destination offset for normal stab anim
     crouchRange = 3,
-    duration = 0.45,  -- how long the lunge lasts
+    duration = 0.35,  -- how long the lunge lasts
     busy = false,
 }
 
@@ -2811,7 +2808,8 @@ local function MQ_Lunge(behindOffset)
             local char = LocalPlayer.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             if not hrp then return end
-            local untilT = tick() + (Mosquito.duration or 0.45)
+            local untilT = tick() + (Mosquito.duration or 0.35)
+            local startPos = hrp.Position
             while tick() < untilT do
                 if not Mosquito.enabled or KillerState.isKiller then break end
                 if not (hrp and hrp.Parent) then break end
@@ -2821,14 +2819,23 @@ local function MQ_Lunge(behindOffset)
                 local delta = dest - hrp.Position
                 local dist = delta.Magnitude
                 local dt = RunService.Heartbeat:Wait()
-                if dist < 0.2 then
-                    hrp.CFrame = CFrame.new(dest, dest + target.CFrame.LookVector)
+                if dist < 0.35 then
+                    -- soft settle, not snap
+                    hrp.CFrame = hrp.CFrame:Lerp(CFrame.new(dest, dest + target.CFrame.LookVector), 0.45)
+                    break
+                end
+                -- ease-in lunge: slower start, quicker mid, no teleport
+                local elapsed = 1 - math.clamp((untilT - tick()) / (Mosquito.duration or 0.35), 0, 1)
+                local ease = elapsed * elapsed * (3 - 2 * elapsed) -- smoothstep
+                local base = (Mosquito.speed or 42)
+                local speed = base * (0.55 + ease * 0.9)
+                local step = math.min(speed * dt, dist * 0.55)
+                local pos = hrp.Position + delta.Unit * step
+                local look = (target.Position - pos)
+                if look.Magnitude > 0.05 then
+                    hrp.CFrame = CFrame.new(pos, pos + Vector3.new(look.X, 0, look.Z).Unit)
                 else
-                    -- accelerate toward target for a lunge feel
-                    local speed = (Mosquito.speed or 55) * (1 + math.clamp(dist / 12, 0, 1.2))
-                    local step = math.min(speed * dt, dist)
-                    local pos = hrp.Position + delta.Unit * step
-                    hrp.CFrame = CFrame.new(pos, pos + target.CFrame.LookVector)
+                    hrp.CFrame = CFrame.new(pos)
                 end
             end
         end)
@@ -2988,8 +2995,8 @@ TabSurvivor:CreateToggle({
 })
 TabSurvivor:CreateSlider({
     name = "Lunge Speed",
-    range = {20, 150}, increment = 1, value = 55, flag = "MosquitoSpeed",
-    callback = function(v) Mosquito.speed = tonumber(v) or 55 end,
+    range = {15, 100}, increment = 1, value = 42, flag = "MosquitoSpeed",
+    callback = function(v) Mosquito.speed = tonumber(v) or 42 end,
 })
 TabSurvivor:CreateSlider({
     name = "Normal Stab Offset",
@@ -3003,8 +3010,8 @@ TabSurvivor:CreateSlider({
 })
 TabSurvivor:CreateSlider({
     name = "Lunge Duration",
-    range = {0.15, 1.2}, increment = 0.05, value = 0.45, flag = "MosquitoDuration",
-    callback = function(v) Mosquito.duration = tonumber(v) or 0.45 end,
+    range = {0.15, 1.0}, increment = 0.05, value = 0.35, flag = "MosquitoDuration",
+    callback = function(v) Mosquito.duration = tonumber(v) or 0.35 end,
 })
 TabSurvivor:CreateSlider({
     name = "Max Distance",
