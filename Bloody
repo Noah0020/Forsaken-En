@@ -182,7 +182,36 @@ end
 local t17 = { AutoPunch = false, PunchAim = false, AimDistance = 50, TrackingEnabled = false }
 
 local INSTANCE_ALIVE = true
-local KillerState    = { isKiller = false }
+local KillerState = {
+    isKiller = false,
+    suspended = false, -- survivor cheats forced off while killer
+}
+local KILLER_NAME_SET = {
+    ["slasher"] = true,
+    ["c00lkid"] = true,
+    ["c00lkidd"] = true,
+    ["coolkid"] = true,
+    ["coolkidd"] = true,
+    ["john doe"] = true,
+    ["johndoe"] = true,
+    ["noli"] = true,
+    ["1x1x1x1"] = true,
+    ["1x1"] = true,
+    ["guest 666"] = true,
+    ["guest666"] = true,
+    ["nosferatu"] = true,
+    ["azure"] = true,
+}
+-- User's intended survivor-tab settings (restored when back to survivor)
+local SurvivorPrefs = {
+    aimbot = false,
+    silentCrystal = false,
+    silentDusk = false,
+    mosquito = false,
+    veeAutoTrick = false,
+    veeSkate = false,
+    veeStats = false,
+}
 
 local v42, v42Now, v49 -- forward decls (defined with box system below)
 
@@ -2379,6 +2408,12 @@ TabSurvivor:CreateSection("Aimbot")
 TabSurvivor:CreateToggle({
     name = "Enable Auto Aim", flag = "AimbotMaster",
     callback = function(v)
+        SurvivorPrefs.aimbot = v and true or false
+        if KillerState.isKiller then
+            AimbotSettings.GlobalAimbotEnabled = false
+            pcall(GH_Aimbot_Stop)
+            return
+        end
         AimbotSettings.GlobalAimbotEnabled = v
         if v then GH_Aimbot_Start() else GH_Aimbot_Stop() end
         GH_Aimbot_ApplySelection()
@@ -2610,6 +2645,11 @@ TabSurvivor:CreateToggle({
     flag = "SilentCrystal",
     value = false,
     callback = function(v)
+        SurvivorPrefs.silentCrystal = v and true or false
+        if KillerState.isKiller then
+            Silent.crystal = false
+            return
+        end
         Silent.crystal = v and true or false
         if v then pcall(Silent_install) end
     end,
@@ -2629,6 +2669,11 @@ TabSurvivor:CreateToggle({
     flag = "SilentDusk",
     value = false,
     callback = function(v)
+        SurvivorPrefs.silentDusk = v and true or false
+        if KillerState.isKiller then
+            Silent.dusk = false
+            return
+        end
         Silent.dusk = v and true or false
         if v then pcall(Silent_install) end
     end,
@@ -2642,235 +2687,212 @@ TabSurvivor:CreateSlider({
 -- ══════════════════════════════════════════════════════════════
 -- MOSQUITO (Auto Backstab) — fixed + Rayfield UI
 -- ══════════════════════════════════════════════════════════════
+-- ══════════════════════════════════════════════════════════════
+-- MOSQUITO — simple killer-only lerp (no backstab / teleport)
+-- ══════════════════════════════════════════════════════════════
 local Mosquito = {
     enabled = false,
-    method = "Blatant",          -- "Blatant" (teleport) | "Semi Legit" (lerp)
-    normalRange = 3,
-    crouchRange = 3,
-    duration = 0.5,
-    delay = 0.05,
-    speed = 100,
-    tpBack = false,
-    instantHitbox = false,
-    bypassDelay = 0.1,
-    bypassStrength = 2000,
-    busy = false,
-}
-
-local STAB_ANIMS = {
-    ["106086955212611"] = "normal",
-    ["100725497418533"] = "normal",
-    ["89448354637442"] = "crouch",
-    ["107640065977686"] = "crouch",
+    speed = 40,       -- studs per second
+    offset = 3,       -- studs behind killer look
+    maxDist = 80,     -- only chase within this range
+    conn = nil,
 }
 
 local function MQ_GetNearestKillerRoot()
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if not hrp then return nil end
-    local best, bestD = nil, math.huge
-    local origin = hrp.Position
-    -- Prefer Workspace.Players.Killers
     local pf = Workspace:FindFirstChild("Players")
     local kf = pf and pf:FindFirstChild("Killers")
-    local function consider(model)
-        if not model or model == char then return end
-        local hum = model:FindFirstChildOfClass("Humanoid")
-        local root = model:FindFirstChild("HumanoidRootPart")
-        if not hum or not root or hum.Health <= 0 then return end
-        -- skip weird invuln states
-        if hum.Health >= 999 and hum.MaxHealth > 999.1 then return end
-        local d = (root.Position - origin).Magnitude
-        if d < bestD then bestD, best = d, root end
-    end
-    if kf then
-        for _, m in ipairs(kf:GetChildren()) do
-            if m:IsA("Model") then consider(m) end
+    if not kf then return nil end
+    local best, bestD = nil, math.huge
+    local origin = hrp.Position
+    for _, m in ipairs(kf:GetChildren()) do
+        if m:IsA("Model") and m ~= char then
+            local root = m:FindFirstChild("HumanoidRootPart") or m:FindFirstChild("RootPart")
+            local hum = m:FindFirstChildOfClass("Humanoid")
+            if root and hum and hum.Health > 0 then
+                local d = (root.Position - origin).Magnitude
+                if d < bestD then bestD, best = d, root end
+            end
         end
     end
-    if not best then
-        for _, p in ipairs(Players:GetPlayers()) do
-            if p ~= LocalPlayer and p.Character then consider(p.Character) end
-        end
+    if best and bestD <= (Mosquito.maxDist or 80) then return best end
+    return nil
+end
+
+local function MQ_StopLoop()
+    if Mosquito.conn then
+        pcall(function() Mosquito.conn:Disconnect() end)
+        Mosquito.conn = nil
     end
-    return best
 end
 
-local function MQ_Blatant(offset)
-    if Mosquito.busy then return end
-    Mosquito.busy = true
-    task.spawn(function()
-        local ok, err = pcall(function()
-            task.wait(Mosquito.delay)
-            local char = LocalPlayer.Character
-            local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            if not hrp then return end
-            local target = MQ_GetNearestKillerRoot()
-            if not target then return end
-            local home = hrp.CFrame
-            if Mosquito.instantHitbox then
-                hrp.CFrame = hrp.CFrame + Vector3.new(0, Mosquito.bypassStrength, 0)
-                task.wait(Mosquito.bypassDelay)
-            end
-            local untilT = tick() + Mosquito.duration
-            while tick() < untilT do
-                target = MQ_GetNearestKillerRoot() or target
-                if not (target and target.Parent and hrp.Parent) then break end
-                local behind = (target.CFrame * CFrame.new(0, 0, offset)).Position
-                hrp.CFrame = CFrame.new(behind) * (target.CFrame - target.CFrame.Position)
-                task.wait()
-            end
-            if Mosquito.tpBack and hrp.Parent then
-                hrp.CFrame = home
-            end
-        end)
-        Mosquito.busy = false
-        if not ok then warn("[Mosquito] Blatant error:", err) end
-    end)
-end
-
-local function MQ_SemiLegit(offset)
-    if Mosquito.busy then return end
-    Mosquito.busy = true
-    task.spawn(function()
-        local ok, err = pcall(function()
-            task.wait(Mosquito.delay)
-            local char = LocalPlayer.Character
-            local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            if not hrp then return end
-            local target = MQ_GetNearestKillerRoot()
-            if not target then return end
-            local start = tick()
-            while tick() - start < Mosquito.duration do
-                target = MQ_GetNearestKillerRoot()
-                if not (target and target.Parent and hrp.Parent) then break end
-                local dest = target.Position - target.CFrame.LookVector * offset
-                local dist = (dest - hrp.Position).Magnitude
-                if dist > 0.05 then
-                    local alpha = math.min((Mosquito.speed * task.wait()) / dist, 1)
-                    local pos = hrp.Position:Lerp(dest, alpha)
-                    hrp.CFrame = CFrame.new(pos, pos + target.CFrame.LookVector)
-                else
-                    task.wait()
-                end
-            end
-        end)
-        Mosquito.busy = false
-        if not ok then warn("[Mosquito] Semi Legit error:", err) end
-    end)
-end
-
-local function MQ_Execute(offset)
+local function MQ_StartLoop()
+    MQ_StopLoop()
     if not Mosquito.enabled then return end
-    if KillerState.isKiller then return end
-    if Mosquito.method == "Blatant" then
-        MQ_Blatant(offset)
-    else
-        MQ_SemiLegit(offset)
-    end
-end
-
-local function MQ_OnAnim(track)
-    if not Mosquito.enabled or Mosquito.busy then return end
-    local anim = track and track.Animation
-    if not anim then return end
-    local id = tostring(anim.AnimationId):match("%d+")
-    if not id then return end
-    local kind = STAB_ANIMS[id]
-    if not kind then return end
-    local range = (kind == "crouch") and Mosquito.crouchRange or Mosquito.normalRange
-    MQ_Execute(range)
-end
-
-local function MQ_HookCharacter(char)
-    if not char then return end
-    task.spawn(function()
-        local hum = char:WaitForChild("Humanoid", 8)
-        if not hum then return end
-        local an = hum:FindFirstChildOfClass("Animator")
-        if not an then
-            an = hum:WaitForChild("Animator", 5)
+    Mosquito.conn = RunService.Heartbeat:Connect(function(dt)
+        if not Mosquito.enabled or KillerState.isKiller or KillerState.suspended then return end
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not hrp then return end
+        local target = MQ_GetNearestKillerRoot()
+        if not target or not target.Parent then return end
+        -- behind the killer (along their look)
+        local dest = target.Position - target.CFrame.LookVector * (Mosquito.offset or 3)
+        local delta = dest - hrp.Position
+        local dist = delta.Magnitude
+        if dist < 0.15 then
+            hrp.CFrame = CFrame.new(dest, dest + target.CFrame.LookVector)
+            return
         end
-        if not an then return end
-        an.AnimationPlayed:Connect(function(track)
-            pcall(MQ_OnAnim, track)
-        end)
+        local step = math.min((Mosquito.speed or 40) * math.max(dt, 1/240), dist)
+        local pos = hrp.Position + delta.Unit * step
+        hrp.CFrame = CFrame.new(pos, pos + target.CFrame.LookVector)
     end)
 end
 
-if LocalPlayer.Character then MQ_HookCharacter(LocalPlayer.Character) end
-LocalPlayer.CharacterAdded:Connect(MQ_HookCharacter)
+local function MQ_SetEnabled(on)
+    Mosquito.enabled = on and true or false
+    if Mosquito.enabled and not KillerState.isKiller then
+        MQ_StartLoop()
+    else
+        MQ_StopLoop()
+    end
+end
+
+-- ══════════════════════════════════════════════════════════════
+-- KILLER WATCHDOG — suspend / restore Survivor-tab cheats
+-- ══════════════════════════════════════════════════════════════
+local function SurvivorCheats_Suspend()
+    if KillerState.suspended then return end
+    KillerState.suspended = true
+    -- freeze runtime without wiping user prefs
+    pcall(function()
+        if AimbotSettings and AimbotSettings.GlobalAimbotEnabled then
+            pcall(GH_Aimbot_Stop)
+        end
+    end)
+    pcall(function()
+        Silent.crystal = false
+        Silent.dusk = false
+    end)
+    pcall(function()
+        MQ_SetEnabled(false)
+        Mosquito.enabled = false
+    end)
+    pcall(function()
+        if VeerState and VeerState.atRunning then VeerATStop() end
+    end)
+    pcall(function()
+        if Vee then
+            if Vee.SkateControl then Vee_SkateControl(false) end
+        end
+    end)
+end
+
+local function SurvivorCheats_Restore()
+    if not KillerState.suspended then return end
+    KillerState.suspended = false
+    -- re-apply what the user had enabled
+    if SurvivorPrefs.aimbot and AimbotSettings then
+        AimbotSettings.GlobalAimbotEnabled = true
+        pcall(GH_Aimbot_Start)
+        pcall(GH_Aimbot_ApplySelection)
+    end
+    if Silent then
+        Silent.crystal = SurvivorPrefs.silentCrystal and true or false
+        Silent.dusk = SurvivorPrefs.silentDusk and true or false
+        if Silent.crystal or Silent.dusk then pcall(Silent_install) end
+    end
+    if SurvivorPrefs.mosquito then
+        MQ_SetEnabled(true)
+    end
+    if SurvivorPrefs.veeAutoTrick then
+        pcall(VeerATStart)
+    end
+    if SurvivorPrefs.veeSkate and Vee then
+        Vee.SkateControl = true
+        pcall(function() Vee_SkateControl(true) end)
+    end
+    if SurvivorPrefs.veeStats and Vee then
+        Vee.CustomStats = true
+        pcall(function() Vee_ApplyStats(true) end)
+    end
+end
+
+local function KillerWatchdog_Evaluate()
+    local char = LocalPlayer.Character
+    local isKiller = false
+    local pf = Workspace:FindFirstChild("Players")
+    local kf = pf and pf:FindFirstChild("Killers")
+    if char and kf and char:IsDescendantOf(kf) then
+        isKiller = true
+    end
+    if not isKiller and char then
+        local n = string.lower(tostring(char.Name or ""))
+        if KILLER_NAME_SET[n] then isKiller = true end
+        -- also check attributes / display names some games use
+        local t = char:GetAttribute("Type") or char:GetAttribute("KillerName") or char:GetAttribute("CharacterName")
+        if type(t) == "string" and KILLER_NAME_SET[string.lower(t)] then isKiller = true end
+    end
+    if isKiller ~= KillerState.isKiller then
+        KillerState.isKiller = isKiller
+        if isKiller then
+            SurvivorCheats_Suspend()
+        else
+            SurvivorCheats_Restore()
+        end
+    elseif isKiller and not KillerState.suspended then
+        SurvivorCheats_Suspend()
+    elseif (not isKiller) and KillerState.suspended then
+        SurvivorCheats_Restore()
+    end
+end
+
+task.spawn(function()
+    while true do
+        task.wait(0.35)
+        pcall(KillerWatchdog_Evaluate)
+    end
+end)
+LocalPlayer.CharacterAdded:Connect(function()
+    task.defer(function()
+        task.wait(0.2)
+        pcall(KillerWatchdog_Evaluate)
+    end)
+end)
 
 TabSurvivor:CreateSection("Mosquito")
 TabSurvivor:CreateToggle({
-    name = "Enable Mosquito (Auto Backstab)",
+    name = "Enable Mosquito",
     flag = "MosquitoEnabled",
     value = false,
     callback = function(v)
-        Mosquito.enabled = v and true or false
-    end,
-})
-TabSurvivor:CreateDropdown({
-    name = "Mosquito Mode",
-    options = { "Blatant", "Semi Legit" },
-    value = "Blatant",
-    multiSelect = false,
-    flag = "MosquitoMode",
-    callback = function(v)
-        local c = type(v) == "table" and v[1] or v
-        if c == "Blatant" or c == "Semi Legit" then
-            Mosquito.method = c
+        SurvivorPrefs.mosquito = v and true or false
+        if KillerState.isKiller then
+            -- keep pref but do not run while killer
+            MQ_SetEnabled(false)
+            return
         end
+        MQ_SetEnabled(v and true or false)
     end,
 })
 TabSurvivor:CreateSlider({
-    name = "Normal Stab Range",
-    range = {1, 12}, increment = 0.5, value = 3, flag = "MosquitoNormalRange",
-    callback = function(v) Mosquito.normalRange = tonumber(v) or 3 end,
+    name = "Lerp Speed",
+    range = {10, 200}, increment = 1, value = 40, flag = "MosquitoSpeed",
+    callback = function(v) Mosquito.speed = tonumber(v) or 40 end,
 })
 TabSurvivor:CreateSlider({
-    name = "Crouch Stab Range",
-    range = {1, 12}, increment = 0.5, value = 3, flag = "MosquitoCrouchRange",
-    callback = function(v) Mosquito.crouchRange = tonumber(v) or 3 end,
+    name = "Behind Offset",
+    range = {1, 12}, increment = 0.5, value = 3, flag = "MosquitoOffset",
+    callback = function(v) Mosquito.offset = tonumber(v) or 3 end,
 })
 TabSurvivor:CreateSlider({
-    name = "Duration",
-    range = {0.1, 2}, increment = 0.05, value = 0.5, flag = "MosquitoDuration",
-    callback = function(v) Mosquito.duration = tonumber(v) or 0.5 end,
+    name = "Max Distance",
+    range = {10, 200}, increment = 5, value = 80, flag = "MosquitoMaxDist",
+    callback = function(v) Mosquito.maxDist = tonumber(v) or 80 end,
 })
-TabSurvivor:CreateSlider({
-    name = "Start Delay",
-    range = {0, 0.5}, increment = 0.01, value = 0.05, flag = "MosquitoDelay",
-    callback = function(v) Mosquito.delay = tonumber(v) or 0.05 end,
-})
-TabSurvivor:CreateSlider({
-    name = "Semi Legit Speed",
-    range = {20, 300}, increment = 5, value = 100, flag = "MosquitoSpeed",
-    callback = function(v) Mosquito.speed = tonumber(v) or 100 end,
-})
-TabSurvivor:CreateToggle({
-    name = "Teleport Back (Blatant)",
-    flag = "MosquitoTpBack",
-    value = false,
-    callback = function(v) Mosquito.tpBack = v and true or false end,
-})
-TabSurvivor:CreateToggle({
-    name = "Instant TP Hitbox (Blatant)",
-    flag = "MosquitoInstant",
-    value = false,
-    callback = function(v) Mosquito.instantHitbox = v and true or false end,
-})
-TabSurvivor:CreateSlider({
-    name = "TP Bypass Delay",
-    range = {0, 0.5}, increment = 0.01, value = 0.1, flag = "MosquitoBypassDelay",
-    callback = function(v) Mosquito.bypassDelay = tonumber(v) or 0.1 end,
-})
-TabSurvivor:CreateSlider({
-    name = "Bypass Strength",
-    range = {100, 5000}, increment = 50, value = 2000, flag = "MosquitoBypassStr",
-    callback = function(v) Mosquito.bypassStrength = tonumber(v) or 2000 end,
-})
-
 TabSurvivor:CreateText({
     name = "Tip",
     text = "If you want fully legit just use auto aim",
@@ -3088,6 +3110,12 @@ TabSurvivor:CreateToggle({
     flag = "VeeAutoTrick",
     value = false,
     callback = function(v)
+        SurvivorPrefs.veeAutoTrick = v and true or false
+        if KillerState.isKiller then
+            Vee.AutoTrick = false
+            pcall(VeerATStop)
+            return
+        end
         Vee.AutoTrick = v and true or false
         if Vee.AutoTrick then VeerATStart() else VeerATStop() end
     end,
@@ -3097,6 +3125,12 @@ TabSurvivor:CreateToggle({
     flag = "VeeSkateControl",
     value = false,
     callback = function(v)
+        SurvivorPrefs.veeSkate = v and true or false
+        if KillerState.isKiller then
+            Vee.SkateControl = false
+            pcall(function() Vee_SkateControl(false) end)
+            return
+        end
         Vee.SkateControl = v and true or false
         pcall(function() Vee_SkateControl(Vee.SkateControl) end)
     end,
@@ -3106,6 +3140,11 @@ TabSurvivor:CreateToggle({
     flag = "VeeCustomStats",
     value = false,
     callback = function(v)
+        SurvivorPrefs.veeStats = v and true or false
+        if KillerState.isKiller then
+            Vee.CustomStats = false
+            return
+        end
         Vee.CustomStats = v and true or false
         pcall(function() Vee_ApplyStats(true) end)
     end,
