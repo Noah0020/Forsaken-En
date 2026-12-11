@@ -37,6 +37,8 @@ _G.AutoBlockEnabled = false
 _G.AutoBlockMode    = "Ids"  -- "Ids" | "Names" (only one active; both wired to Box)
 _G.AutoBlockM1      = true
 _G.M1Range          = 12
+_G.IdBlockRange     = 15
+_G.IdFacingDot      = 0.3  -- killer must be roughly facing you
 _G.ShowSuccessHitbox = true
 _G.ShowSuccessOutline = true
 _G.ShowOutline         = true
@@ -233,26 +235,18 @@ local function IdSet(list)
 end
 
 local AttackSounds = IdSet({
-    "100600301396617","101199185291628","101553872555606","101698569375359","104910828105172",
-    "105204810054381","105207247877248","105516183226360","105840448036441","106836941416453",
-    "107345261604889","107401225947000","108360420637223","108610718831698","108651070773439",
-    "108907358619313","109348678063422","109570290393196","111295935549452","112809109188560",
-    "113413858159336","114481520550129","115026634746636","115343460993527","115678417928765",
-    "116468089135195","116581754553533","117173212095661","117231507259853","118562842802948",
-    "119583605486352","119664480754070","119942598489800","120749612844426","121853342688333",
-    "121954639447247","12222208","12222216","122398404613193","123835423223220",
-    "123923371062204","124234993291213","124903763333174","125213046326879","126469686116453",
-    "127557531826290","128195973631079","128367348686124","128856426573270","131123355704017",
-    "132160759837000","132581672170205","133709029886490","134720314512566","135256560060972",
-    "135319730390518","136323728355613","137809737339569","138047522440301","139996647355899",
-    "140242176732868","18511965048","70626755789950","70739368096233","71805956520207",
-    "72085713525541","73662192846371","74809026448465","74842815979546","75330693422988",
-    "77649238882198","79391273191671","79612713897495","79980897195554","80516583309685",
-    "82221759983649","82843272472677","84307400688050","85853080745515","86174610237192",
-    "86506028049034","88589682639517","89004992452376","92869747208256","93299090238530",
-    "94273783714662","94317217837143","94632255644411","95079963655241","95863147467940",
-    "96117920303138","96594507550917","98111231282218","98675142200448","98733709078792",
-    "98742773509325","98866992038428","99215225043220","99856718263455","99918466107008"
+    -- GAB / RFS Id auto-block sound list
+    "102228729296384","140242176732868","112809109188560","136323728355613",
+    "115026634746636","84116622032112","108907358619313","127793641088496",
+    "86174610237192","95079963655241","101199185291628","119942598489800",
+    "84307400688050","113037804008732","105200830849301","75330693422988",
+    "82221759983649","81702359653578","108610718831698","112395455254818",
+    "109431876587852","109348678063422","85853080745515","98733709078792",
+    "105840448036441","114742322778642","105415540898010","106300477136129",
+    "80516583309685","116581754553533","71834552297085","119583605486352",
+    "117173212095661","104910828105172","79980897195554","116527305931161",
+    "131406927389838","94317217837143","121954639447247","128856426573270",
+    "131123355704017","107444859834748","133709029886490",
 })
 
 local AttackAnimations = IdSet({
@@ -393,6 +387,18 @@ local blockDebounces = setmetatable({}, { __mode = "k" })
 local function isPlayerKillerSafe()
     return KillerState.isKiller == true
 end
+-- Ids mode: only arm when within range AND killer is facing toward local player
+local function idBlockGate(killer)
+    local my = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    local kr = killer and (killer:FindFirstChild("HumanoidRootPart") or killer:FindFirstChild("RootPart"))
+    if not my or not kr then return false end
+    local delta = my.Position - kr.Position
+    local dist = delta.Magnitude
+    if dist > (tonumber(_G.IdBlockRange) or 15) then return false end
+    if dist < 0.05 then return true end
+    local facing = kr.CFrame.LookVector:Dot(delta.Unit)
+    return facing >= (tonumber(_G.IdFacingDot) or 0.3)
+end
 local function blockDistanceOK(killer)
     local character = LocalPlayer.Character
     local myRoot = character and character:FindFirstChild("HumanoidRootPart")
@@ -451,7 +457,7 @@ local function ab_hookKiller(killer)
             local animName = animation and animation.Name or ""
 
             if mode == "Ids" then
-                if id and AttackAnimations[id] then
+                if id and AttackAnimations[id] and idBlockGate(killer) then
                     triggerAB(killer, "AnimId", "Ids")
                 end
                 return
@@ -481,7 +487,9 @@ local function ab_hookKiller(killer)
             local mode = _G.AutoBlockMode
             local id = tostring(d.SoundId):match("%d+")
             if mode == "Ids" then
-                if id and AttackSounds[id] then triggerAB(killer, "SoundId", "Ids") end
+                if id and AttackSounds[id] and idBlockGate(killer) then
+                    triggerAB(killer, "SoundId", "Ids")
+                end
                 return
             end
             if mode ~= "Names" then return end
@@ -632,6 +640,39 @@ local function v26()
     pcall(function() v27:FireServer(unpack({ "UseActorAbility", { buffer.fromstring(v28) } })) end)
 end
 _G.FireBlock = v26
+
+-- ══════════════════════════════════════════════════════════════
+-- AUTO PARRY v2 — block-start sounds → Punch (Guest)
+-- ══════════════════════════════════════════════════════════════
+local AutoParry = { enabled = false, delay = 2, hooked = setmetatable({}, {__mode = "k"}) }
+local PARRY_BLOCK_SOUNDS = {
+    ["132298811847315"] = true, ["81114852524420"] = true, ["123825742002486"] = true,
+    ["116616310968045"] = true, ["102808968188291"] = true, ["117828699507982"] = true,
+    ["125854302746190"] = true, ["18568553101"] = true, ["95135835034592"] = true,
+    ["135209101640984"] = true, ["91165993312513"] = true, ["82772022662025"] = true,
+}
+local function AutoParry_FirePunch()
+    pcall(v29) -- existing Punch remote
+end
+local function AutoParry_HookChar(char)
+    if not char or AutoParry.hooked[char] then return end
+    AutoParry.hooked[char] = true
+    char.DescendantAdded:Connect(function(obj)
+        if not AutoParry.enabled then return end
+        if not obj:IsA("Sound") then return end
+        local id = tostring(obj.SoundId):match("%d+")
+        if id and PARRY_BLOCK_SOUNDS[id] then
+            task.delay(AutoParry.delay or 2, function()
+                if AutoParry.enabled and not KillerState.isKiller then
+                    AutoParry_FirePunch()
+                end
+            end)
+        end
+    end)
+end
+if LocalPlayer.Character then AutoParry_HookChar(LocalPlayer.Character) end
+LocalPlayer.CharacterAdded:Connect(AutoParry_HookChar)
+
 
 local function v29()
     local v30 = v23()
@@ -1628,6 +1669,22 @@ TabBlock:CreateSlider({
     flag = "M1Range",
     callback = function(v) _G.M1Range = tonumber(v) or 12 end,
 })
+TabBlock:CreateSlider({
+    name = "Ids Range Detection",
+    range = {5, 40},
+    increment = 1,
+    value = 15,
+    flag = "IdBlockRange",
+    callback = function(v) _G.IdBlockRange = tonumber(v) or 15 end,
+})
+TabBlock:CreateSlider({
+    name = "Ids Facing (dot)",
+    range = {0, 1},
+    increment = 0.05,
+    value = 0.3,
+    flag = "IdFacingDot",
+    callback = function(v) _G.IdFacingDot = tonumber(v) or 0.3 end,
+})
 TabBlock:CreateDropdown({
     name = "Block Ability", options = { "Guest 1337", "007n7" }, value = "Guest 1337", multiSelect = false,
     callback = function(v) local c = type(v)=="table" and v[1] or v; if c then _G.BlockMode = c end end,
@@ -2076,6 +2133,18 @@ TabHDT:CreateSlider({ name = "Duration",       range = {0.1, 2}, increment = 0.0
 -- ══════════════════════════════════════════════════════════════
 -- KILLER TAB
 -- ══════════════════════════════════════════════════════════════
+TabKiller:CreateSection("Auto Parry")
+TabKiller:CreateToggle({
+    name = "Auto Parry (Guest Punch)",
+    flag = "AutoParry",
+    value = false,
+    callback = function(v) AutoParry.enabled = v and true or false end,
+})
+TabKiller:CreateSlider({
+    name = "Parry Delay",
+    range = {0.5, 4}, increment = 0.1, value = 2, flag = "AutoParryDelay",
+    callback = function(v) AutoParry.delay = tonumber(v) or 2 end,
+})
 TabKiller:CreateSection("Killer Abilities")
 TabKiller:CreateDropdown({
     name = "Select Auto Abilities",
@@ -2688,17 +2757,28 @@ TabSurvivor:CreateSlider({
 -- MOSQUITO (Auto Backstab) — fixed + Rayfield UI
 -- ══════════════════════════════════════════════════════════════
 -- ══════════════════════════════════════════════════════════════
--- MOSQUITO — simple killer-only lerp (no backstab / teleport)
+-- MOSQUITO — anim-triggered lunge (lerp only, killers only)
 -- ══════════════════════════════════════════════════════════════
 local Mosquito = {
     enabled = false,
-    speed = 40,       -- studs per second
-    offset = 3,       -- studs behind killer look
-    maxDist = 80,     -- only chase within this range
-    conn = nil,
+    speed = 55,       -- studs/sec during lunge
+    offset = 3,       -- behind killer
+    maxDist = 40,
+    normalRange = 3,  -- destination offset for normal stab anim
+    crouchRange = 3,
+    duration = 0.45,  -- how long the lunge lasts
+    busy = false,
 }
 
-local function MQ_GetNearestKillerRoot()
+local STAB_ANIMS = {
+    ["106086955212611"] = "normal",
+    ["100725497418533"] = "normal",
+    ["89448354637442"] = "crouch",
+    ["107640065977686"] = "crouch",
+}
+
+local function MQ_GetNearestKillerRoot(maxD)
+    maxD = maxD or Mosquito.maxDist or 40
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if not hrp then return nil end
@@ -2717,48 +2797,77 @@ local function MQ_GetNearestKillerRoot()
             end
         end
     end
-    if best and bestD <= (Mosquito.maxDist or 80) then return best end
+    if best and bestD <= maxD then return best end
     return nil
 end
 
-local function MQ_StopLoop()
-    if Mosquito.conn then
-        pcall(function() Mosquito.conn:Disconnect() end)
-        Mosquito.conn = nil
-    end
-end
-
-local function MQ_StartLoop()
-    MQ_StopLoop()
-    if not Mosquito.enabled then return end
-    Mosquito.conn = RunService.Heartbeat:Connect(function(dt)
-        if not Mosquito.enabled or KillerState.isKiller or KillerState.suspended then return end
-        local char = LocalPlayer.Character
-        local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        if not hrp then return end
-        local target = MQ_GetNearestKillerRoot()
-        if not target or not target.Parent then return end
-        -- behind the killer (along their look)
-        local dest = target.Position - target.CFrame.LookVector * (Mosquito.offset or 3)
-        local delta = dest - hrp.Position
-        local dist = delta.Magnitude
-        if dist < 0.15 then
-            hrp.CFrame = CFrame.new(dest, dest + target.CFrame.LookVector)
-            return
-        end
-        local step = math.min((Mosquito.speed or 40) * math.max(dt, 1/240), dist)
-        local pos = hrp.Position + delta.Unit * step
-        hrp.CFrame = CFrame.new(pos, pos + target.CFrame.LookVector)
+-- Fast lerp "lunge" toward behind the killer for `duration` seconds
+local function MQ_Lunge(behindOffset)
+    if Mosquito.busy then return end
+    if not Mosquito.enabled or KillerState.isKiller or KillerState.suspended then return end
+    Mosquito.busy = true
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local char = LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if not hrp then return end
+            local untilT = tick() + (Mosquito.duration or 0.45)
+            while tick() < untilT do
+                if not Mosquito.enabled or KillerState.isKiller then break end
+                if not (hrp and hrp.Parent) then break end
+                local target = MQ_GetNearestKillerRoot()
+                if not (target and target.Parent) then break end
+                local dest = target.Position - target.CFrame.LookVector * (behindOffset or Mosquito.offset or 3)
+                local delta = dest - hrp.Position
+                local dist = delta.Magnitude
+                local dt = RunService.Heartbeat:Wait()
+                if dist < 0.2 then
+                    hrp.CFrame = CFrame.new(dest, dest + target.CFrame.LookVector)
+                else
+                    -- accelerate toward target for a lunge feel
+                    local speed = (Mosquito.speed or 55) * (1 + math.clamp(dist / 12, 0, 1.2))
+                    local step = math.min(speed * dt, dist)
+                    local pos = hrp.Position + delta.Unit * step
+                    hrp.CFrame = CFrame.new(pos, pos + target.CFrame.LookVector)
+                end
+            end
+        end)
+        Mosquito.busy = false
+        if not ok then warn("[Mosquito] lunge:", err) end
     end)
 end
 
+local function MQ_OnAnim(track)
+    if not Mosquito.enabled or Mosquito.busy then return end
+    if KillerState.isKiller or KillerState.suspended then return end
+    local anim = track and track.Animation
+    if not anim then return end
+    local id = tostring(anim.AnimationId):match("%d+")
+    if not id then return end
+    local kind = STAB_ANIMS[id]
+    if not kind then return end
+    local off = (kind == "crouch") and (Mosquito.crouchRange or 3) or (Mosquito.normalRange or 3)
+    MQ_Lunge(off)
+end
+
+local function MQ_HookCharacter(char)
+    if not char then return end
+    task.spawn(function()
+        local hum = char:WaitForChild("Humanoid", 8)
+        if not hum then return end
+        local an = hum:FindFirstChildOfClass("Animator") or hum:WaitForChild("Animator", 5)
+        if not an then return end
+        an.AnimationPlayed:Connect(function(track)
+            pcall(MQ_OnAnim, track)
+        end)
+    end)
+end
+if LocalPlayer.Character then MQ_HookCharacter(LocalPlayer.Character) end
+LocalPlayer.CharacterAdded:Connect(MQ_HookCharacter)
+
 local function MQ_SetEnabled(on)
     Mosquito.enabled = on and true or false
-    if Mosquito.enabled and not KillerState.isKiller then
-        MQ_StartLoop()
-    else
-        MQ_StopLoop()
-    end
+    -- no continuous loop — only anim-triggered lunges
 end
 
 -- ══════════════════════════════════════════════════════════════
@@ -2871,7 +2980,6 @@ TabSurvivor:CreateToggle({
     callback = function(v)
         SurvivorPrefs.mosquito = v and true or false
         if KillerState.isKiller then
-            -- keep pref but do not run while killer
             MQ_SetEnabled(false)
             return
         end
@@ -2879,19 +2987,29 @@ TabSurvivor:CreateToggle({
     end,
 })
 TabSurvivor:CreateSlider({
-    name = "Lerp Speed",
-    range = {10, 200}, increment = 1, value = 40, flag = "MosquitoSpeed",
-    callback = function(v) Mosquito.speed = tonumber(v) or 40 end,
+    name = "Lunge Speed",
+    range = {20, 150}, increment = 1, value = 55, flag = "MosquitoSpeed",
+    callback = function(v) Mosquito.speed = tonumber(v) or 55 end,
 })
 TabSurvivor:CreateSlider({
-    name = "Behind Offset",
-    range = {1, 12}, increment = 0.5, value = 3, flag = "MosquitoOffset",
-    callback = function(v) Mosquito.offset = tonumber(v) or 3 end,
+    name = "Normal Stab Offset",
+    range = {1, 10}, increment = 0.5, value = 3, flag = "MosquitoNormal",
+    callback = function(v) Mosquito.normalRange = tonumber(v) or 3 end,
+})
+TabSurvivor:CreateSlider({
+    name = "Crouch Stab Offset",
+    range = {1, 10}, increment = 0.5, value = 3, flag = "MosquitoCrouch",
+    callback = function(v) Mosquito.crouchRange = tonumber(v) or 3 end,
+})
+TabSurvivor:CreateSlider({
+    name = "Lunge Duration",
+    range = {0.15, 1.2}, increment = 0.05, value = 0.45, flag = "MosquitoDuration",
+    callback = function(v) Mosquito.duration = tonumber(v) or 0.45 end,
 })
 TabSurvivor:CreateSlider({
     name = "Max Distance",
-    range = {10, 200}, increment = 5, value = 80, flag = "MosquitoMaxDist",
-    callback = function(v) Mosquito.maxDist = tonumber(v) or 80 end,
+    range = {10, 100}, increment = 5, value = 40, flag = "MosquitoMaxDist",
+    callback = function(v) Mosquito.maxDist = tonumber(v) or 40 end,
 })
 TabSurvivor:CreateText({
     name = "Tip",
