@@ -21,16 +21,40 @@ local TextChatService    = game:GetService("TextChatService")
 -- WINDUI (native API)
 -- https://github.com/Footagesus/WindUI
 -- ══════════════════════════════════════════════════════════════
-local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+local WindUI = loadstring(game:HttpGet(
+    "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"
+))()
+
+pcall(function()
+    WindUI:AddTheme({
+        Name = "BloodRed",
+        Accent = Color3.fromHex("#E32636"),
+        Background = Color3.fromHex("#100C0D"),
+        Outline = Color3.fromHex("#4A2026"),
+        Text = Color3.fromHex("#F5EEEE"),
+        Placeholder = Color3.fromHex("#8A777A"),
+        Button = Color3.fromHex("#801C29"),
+        Icon = Color3.fromHex("#F04452"),
+    })
+    WindUI:SetTheme("BloodRed")
+end)
 
 local Window = WindUI:CreateWindow({
     Title = "Glory Hub",
     Author = "made by Noah and Raven",
+    Icon = "flame",
     Folder = "GloryHub",
-    Icon = "rbxassetid://126157520639972",
-    Size = UDim2.fromOffset(640, 480),
-    NewElements = true,
+    Size = UDim2.fromOffset(580, 440),
+    MinSize = Vector2.new(520, 350),
+    MaxSize = Vector2.new(750, 550),
+    Theme = "BloodRed",
+    Transparent = false,
+    Resizable = true,
+    SideBarWidth = 170,
     HideSearchBar = false,
+    ScrollBarEnabled = true,
+    ToggleKey = Enum.KeyCode.RightShift,
+    NewElements = true,
     OpenButton = {
         Title = "Open Glory Hub",
         CornerRadius = UDim.new(0, 10),
@@ -41,8 +65,208 @@ local Window = WindUI:CreateWindow({
 })
 
 pcall(function()
-    Window:Tag({ Title = "Glory", Icon = "shield", Border = true })
+    Window:Tag({ Title = "V1", Color = Color3.fromHex("#E32636") })
 end)
+
+
+-- ══════════════════════════════════════════════════════════════
+-- RED HUB FACING CHECK — radius + front angle (replaces box facing)
+-- Exposes: getgenv/G.RedFacingCheckCanBlock, GetCurrentKillerCharacter
+-- ══════════════════════════════════════════════════════════════
+local Environment = (typeof(getgenv) == "function" and getgenv()) or _G
+
+local FacingSettings = {
+    Enabled = true,
+    ShowVisuals = true,
+    Radius = 18,
+    Angle = 120,
+    MarkerSize = 1.15,
+}
+
+local function Facing_GetRoot(subject)
+    if typeof(subject) ~= "Instance" then return nil end
+    if subject:IsA("BasePart") then return subject end
+    if subject:IsA("Model") then
+        return subject:FindFirstChild("HumanoidRootPart") or subject.PrimaryPart
+    end
+    return nil
+end
+
+function Environment.GetCurrentKillerCharacter()
+    local pf = Workspace:FindFirstChild("Players")
+    local kf = pf and pf:FindFirstChild("Killers")
+    if not kf then return nil end
+    local my = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    local best, bestD = nil, math.huge
+    for _, m in ipairs(kf:GetChildren()) do
+        if m:IsA("Model") then
+            local r = m:FindFirstChild("HumanoidRootPart")
+            if r then
+                local d = my and (r.Position - my.Position).Magnitude or 0
+                if d < bestD then bestD, best = d, m end
+            end
+        end
+    end
+    Environment.RedHubKillerCharacter = best
+    return best
+end
+
+local function Facing_CanBlock()
+    if not FacingSettings.Enabled then
+        return true -- disabled = do not gate
+    end
+    local character = LocalPlayer.Character
+    local userRoot = Facing_GetRoot(character)
+    local killerCharacter = Environment.GetCurrentKillerCharacter()
+    local killerRoot = Facing_GetRoot(killerCharacter)
+    if not userRoot or not killerRoot then
+        return false
+    end
+    local difference = Vector3.new(
+        userRoot.Position.X - killerRoot.Position.X,
+        0,
+        userRoot.Position.Z - killerRoot.Position.Z
+    )
+    local distance = difference.Magnitude
+    if distance > FacingSettings.Radius then
+        return false
+    end
+    if distance < 0.001 then
+        return true
+    end
+    local forward = Vector3.new(killerRoot.CFrame.LookVector.X, 0, killerRoot.CFrame.LookVector.Z)
+    if forward.Magnitude < 0.001 then
+        return false
+    end
+    forward = forward.Unit
+    local direction = difference.Unit
+    local dot = math.clamp(forward:Dot(direction), -1, 1)
+    local angleToPlayer = math.deg(math.acos(dot))
+    local halfAngle = FacingSettings.Angle / 2
+    return angleToPlayer <= halfAngle
+end
+
+Environment.RedFacingCheckCanBlock = Facing_CanBlock
+
+-- Visuals
+do
+    local old = Workspace:FindFirstChild("RedFacingCheckVisuals")
+    if old then old:Destroy() end
+    local VisualFolder = Instance.new("Folder")
+    VisualFolder.Name = "RedFacingCheckVisuals"
+    VisualFolder.Parent = Workspace
+
+    local OuterColor = Color3.fromRGB(255, 35, 65)
+    local InnerColor = Color3.fromRGB(135, 12, 36)
+
+    local function CreateSegment(color, transparency)
+        local part = Instance.new("Part")
+        part.Anchored = true
+        part.CanCollide = false
+        part.CanTouch = false
+        part.CanQuery = false
+        part.CastShadow = false
+        part.Material = Enum.Material.Neon
+        part.Color = color
+        part.Transparency = transparency
+        part.Size = Vector3.new(0.8, 0.07, 0.13)
+        part.Parent = VisualFolder
+        return part
+    end
+    local function CreateRing(count, color, transparency)
+        local parts = {}
+        for i = 1, count do parts[i] = CreateSegment(color, transparency) end
+        return parts
+    end
+    local OuterRing = CreateRing(48, OuterColor, 0)
+    local InnerRing = CreateRing(48, InnerColor, 0.05)
+    local PlayerMarker = Instance.new("Part")
+    PlayerMarker.Name = "PlayerGroundMarker"
+    PlayerMarker.Shape = Enum.PartType.Cylinder
+    PlayerMarker.Size = Vector3.new(0.07, FacingSettings.MarkerSize, FacingSettings.MarkerSize)
+    PlayerMarker.Material = Enum.Material.Neon
+    PlayerMarker.Color = Color3.fromRGB(255, 70, 105)
+    PlayerMarker.Anchored = true
+    PlayerMarker.CanCollide = false
+    PlayerMarker.CanTouch = false
+    PlayerMarker.CanQuery = false
+    PlayerMarker.CastShadow = false
+    PlayerMarker.Transparency = 1
+    PlayerMarker.Parent = VisualFolder
+
+    local RaycastParameters = RaycastParams.new()
+    RaycastParameters.FilterType = Enum.RaycastFilterType.Exclude
+    RaycastParameters.IgnoreWater = true
+
+    local function GetGroundY(root, killerCharacter, playerCharacter)
+        RaycastParameters.FilterDescendantsInstances = { VisualFolder, killerCharacter, playerCharacter }
+        local origin = root.Position + Vector3.new(0, 8, 0)
+        local result = Workspace:Raycast(origin, Vector3.new(0, -40, 0), RaycastParameters)
+        if result then return result.Position.Y + 0.07 end
+        return root.Position.Y - 2.8
+    end
+
+    local function UpdateRing(parts, center, radius, groundY)
+        local count = #parts
+        local segmentLength = (2 * math.pi * radius / count) * 0.88
+        for i, part in ipairs(parts) do
+            local angle = ((i - 1) / count) * math.pi * 2
+            local position = Vector3.new(
+                center.X + math.cos(angle) * radius,
+                groundY,
+                center.Z + math.sin(angle) * radius
+            )
+            local tangent = Vector3.new(-math.sin(angle), 0, math.cos(angle))
+            part.Size = Vector3.new(segmentLength, 0.07, 0.13)
+            part.CFrame = CFrame.fromMatrix(
+                position,
+                tangent,
+                Vector3.new(0, 1, 0),
+                tangent:Cross(Vector3.new(0, 1, 0))
+            )
+            part.Transparency = 0
+        end
+    end
+
+    local function HideVisuals()
+        for _, ring in ipairs({ OuterRing, InnerRing }) do
+            for _, part in ipairs(ring) do part.Transparency = 1 end
+        end
+        PlayerMarker.Transparency = 1
+    end
+
+    RunService.RenderStepped:Connect(function()
+        if not FacingSettings.ShowVisuals then
+            HideVisuals()
+            return
+        end
+        local character = LocalPlayer.Character
+        local userRoot = Facing_GetRoot(character)
+        local killerCharacter = Environment.GetCurrentKillerCharacter()
+        local killerRoot = Facing_GetRoot(killerCharacter)
+        if not userRoot or not killerRoot then
+            HideVisuals()
+            return
+        end
+        local radius = FacingSettings.Radius
+        local killerGroundY = GetGroundY(killerRoot, killerCharacter, character)
+        UpdateRing(OuterRing, killerRoot.Position, radius, killerGroundY)
+        UpdateRing(InnerRing, killerRoot.Position, radius - 0.3, killerGroundY + 0.025)
+        local difference = Vector3.new(
+            userRoot.Position.X - killerRoot.Position.X,
+            0,
+            userRoot.Position.Z - killerRoot.Position.Z
+        )
+        if difference.Magnitude <= radius then
+            local playerGroundY = GetGroundY(userRoot, killerCharacter, character)
+            PlayerMarker.CFrame = CFrame.new(userRoot.Position.X, playerGroundY + 0.04, userRoot.Position.Z)
+                * CFrame.Angles(0, 0, math.rad(90))
+            PlayerMarker.Transparency = 0.12
+        else
+            PlayerMarker.Transparency = 1
+        end
+    end)
+end
 
 -- Helpers: Paragraph:Set for status text
 local function ParagraphRef(el)
@@ -1011,6 +1235,12 @@ local function CS_TryFire(killer)
     if not my or not kr then return end
     if KillerState.isKiller then return end
 
+    -- RED facing check (radius + front angle) replaces old box facing gate
+    if FacingSettings.Enabled then
+        Environment.RedHubKillerCharacter = killer
+        if not Facing_CanBlock() then return end
+    end
+
     local st = CS_GetState(killer)
     local dx = my.Position.X - kr.Position.X
     local dz = my.Position.Z - kr.Position.Z
@@ -1552,7 +1782,12 @@ local function CS_ShouldBlock(killer)
     local kr = killer and (killer:FindFirstChild("HumanoidRootPart") or killer:FindFirstChild("RootPart"))
     if not my or not kr then return false end
     if CS_WallBetween(my, kr) then return false end
-    if not CS_FacingOK(kr, my) then return false end
+    if FacingSettings and FacingSettings.Enabled then
+        Environment.RedHubKillerCharacter = killer
+        if not Facing_CanBlock() then return false end
+    elseif not CS_FacingOK(kr, my) then
+        return false
+    end
     return CS_InRangeOrBox(killer, my)
 end
 
@@ -2396,12 +2631,66 @@ local TabESP     = Window:Tab({ Title = "ESP", Icon = "eye" })
 local TabStamina = Window:Tab({ Title = "Stamina", Icon = "heart" })
 local TabItems   = Window:Tab({ Title = "Items", Icon = "package" })
 local TabBlock   = Window:Tab({ Title = "Auto Block", Icon = "shield" })
+local TabFacing  = Window:Tab({ Title = "Facing Check", Icon = "scan-eye" })
 local TabHDT     = Window:Tab({ Title = "HDT", Icon = "move" })
 local TabKiller  = Window:Tab({ Title = "Killer", Icon = "swords" })
 local TabSurvivor = Window:Tab({ Title = "Survivor", Icon = "user" })
 local TabGen     = Window:Tab({ Title = "Auto Gen", Icon = "cog" })
 local TabAnti    = Window:Tab({ Title = "Anti", Icon = "ban" })
 local TabMist    = Window:Tab({ Title = "Mist", Icon = "cloud-sun" })
+
+-- Facing Check tab (wired into auto block)
+do
+    local DetectionSection = TabFacing:Section({
+        Title = "Detection Settings",
+        Icon = "crosshair",
+        Box = true,
+    })
+    DetectionSection:Toggle({
+        Title = "Enable Facing Check",
+        Desc = "Require radius and front angle before auto block fires.",
+        Value = true,
+        Callback = function(value)
+            FacingSettings.Enabled = value and true or false
+            CS.facingCheck = FacingSettings.Enabled
+            _G.FacingCheck = FacingSettings.Enabled
+        end,
+    })
+    DetectionSection:Slider({
+        Title = "Killer Circle Radius",
+        Desc = "Must be inside this radius of the killer.",
+        Value = { Min = 8, Max = 40, Default = 18 },
+        Step = 1,
+        Callback = function(value)
+            FacingSettings.Radius = tonumber(value) or 18
+        end,
+    })
+    DetectionSection:Slider({
+        Title = "Front Facing Angle",
+        Desc = "360 = all directions. Smaller = stricter front cone.",
+        Value = { Min = 60, Max = 360, Default = 120 },
+        Step = 5,
+        Callback = function(value)
+            FacingSettings.Angle = tonumber(value) or 120
+        end,
+    })
+    DetectionSection:Toggle({
+        Title = "Ground Circle Visuals",
+        Desc = "Show or hide detection rings on the ground.",
+        Value = true,
+        Callback = function(value)
+            FacingSettings.ShowVisuals = value and true or false
+        end,
+    })
+    pcall(function()
+        WindUI:Notify({
+            Title = "Facing Check",
+            Content = "Ground detection visuals loaded.",
+            Icon = "scan-eye",
+            Duration = 3,
+        })
+    end)
+end
 
 -- ══════════════════════════════════════════════════════════════
 -- AUTO BLOCK TAB (no zone / range slider)
@@ -2579,8 +2868,12 @@ TabBlock:Toggle({
     Callback = function(v) CS.wallCheck = v and true or false end,
 })
 TabBlock:Toggle({
-    Title = "Facing Check", Value = false,
-    Callback = function(v) CS.facingCheck = v and true or false end,
+    Title = "Facing Check (use Facing tab)", Value = true,
+    Callback = function(v)
+        FacingSettings.Enabled = v and true or false
+        CS.facingCheck = FacingSettings.Enabled
+        _G.FacingCheck = FacingSettings.Enabled
+    end,
 })
 TabBlock:Toggle({
     Title = "Anti Spin", Value = false,
