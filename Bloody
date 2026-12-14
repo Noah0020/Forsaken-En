@@ -1,6 +1,7 @@
 -- ============================================================
---  Depressed Hub
---  Tabs: ESP / Stamina / Player / Antis / Generator
+--  Depressed Hub — Grey / Rectangle / Optimized
+--  Tabs: ESP / Stamina / Player / Antis / Generator / Misc
+--  Auto Block: Name-filter (box) + ID failsafe (v1.0 by RFS)
 -- ============================================================
 
 local Players           = game:GetService("Players")
@@ -15,7 +16,6 @@ local Stats             = game:GetService("Stats")
 local CoreGui           = game:GetService("CoreGui")
 local StarterGui        = game:GetService("StarterGui")
 local StarterPlayer     = game:GetService("StarterPlayer")
-local TextChatService   = game:GetService("TextChatService")
 
 -- ============================================================
 --  LOAD WINDUI
@@ -24,22 +24,21 @@ local WindUI = loadstring(game:HttpGet(
     "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"
 ))()
 
--- Purple theme (best-effort; falls back to dark)
 pcall(function()
     WindUI:AddTheme({
-        Name        = "DepressedPurple",
-        Accent      = Color3.fromRGB(170, 100, 255),
-        Base        = Color3.fromRGB(20, 16, 28),
-        BaseHover   = Color3.fromRGB(30, 24, 42),
-        BaseActive  = Color3.fromRGB(45, 35, 60),
-        Text        = Color3.fromRGB(240, 235, 255),
-        SubText     = Color3.fromRGB(160, 145, 190),
-        Element     = Color3.fromRGB(28, 22, 38),
-        ElementHover= Color3.fromRGB(38, 30, 50),
-        ElementActive = Color3.fromRGB(50, 38, 68),
-        Button      = Color3.fromRGB(45, 32, 65),
-        Dialog      = Color3.fromRGB(25, 20, 35),
-        Border      = Color3.fromRGB(65, 48, 90),
+        Name          = "DepressedGrey",
+        Accent        = Color3.fromRGB(190, 190, 190),
+        Base          = Color3.fromRGB(30, 30, 30),
+        BaseHover     = Color3.fromRGB(45, 45, 45),
+        BaseActive    = Color3.fromRGB(60, 60, 60),
+        Text          = Color3.fromRGB(245, 245, 245),
+        SubText       = Color3.fromRGB(165, 165, 165),
+        Element       = Color3.fromRGB(42, 42, 42),
+        ElementHover  = Color3.fromRGB(58, 58, 58),
+        ElementActive = Color3.fromRGB(72, 72, 72),
+        Button        = Color3.fromRGB(62, 62, 62),
+        Dialog        = Color3.fromRGB(38, 38, 38),
+        Border        = Color3.fromRGB(92, 92, 92),
     })
 end)
 
@@ -56,33 +55,36 @@ _G.ShowHitboxVisual    = true
 _G.HitboxTransparency  = 0.5
 _G.HitboxDuration      = 1.5
 _G.AutoBlockEnabled    = false
-_G.AutoBlockMode       = "Names"
 _G.AutoBlockM1         = true
 _G.M1Range             = 12
-_G.LoopBlockEnabled    = false
-_G.AngleBlockEnabled   = false
 _G.BlockMode           = "Guest 1337"
 _G.Brightness          = 0
 _G.GlobalShadows       = true
 _G.NoFog               = false
 _G.Fullbright          = false
 
-local tbl    = tbl or {}
-local vector = _G.BaseHitboxSize
+local tbl = tbl or {}
 local u22
 
--- Role state (used by aimbot / silent aim)
 local KillerState   = { isKiller = false, suspended = false }
 local SurvivorPrefs = {}
 
-task.spawn(function()
-    while task.wait(0.5) do
-        local char = LocalPlayer.Character
-        if char and char.Parent then
-            KillerState.isKiller = (char.Parent.Name == "Killers")
-        end
-    end
+local function updateKillerState()
+    local char = LocalPlayer.Character
+    KillerState.isKiller = (char and char.Parent and char.Parent.Name == "Killers") or false
+end
+
+LocalPlayer.CharacterAdded:Connect(function(char)
+    task.defer(function()
+        task.wait(0.15)
+        updateKillerState()
+        char.AncestryChanged:Connect(updateKillerState)
+    end)
 end)
+if LocalPlayer.Character then
+    updateKillerState()
+    LocalPlayer.Character.AncestryChanged:Connect(updateKillerState)
+end
 
 -- ============================================================
 --  CORE UTILS
@@ -158,9 +160,7 @@ local function v49(target)
         visual.Parent       = workspace
 
         local weld = Instance.new("WeldConstraint")
-        weld.Part0 = hitbox
-        weld.Part1 = visual
-        weld.Parent = visual
+        weld.Part0 = hitbox; weld.Part1 = visual; weld.Parent = visual
 
         if _G.ShowOutline then
             local box = Instance.new("SelectionBox")
@@ -183,12 +183,7 @@ local function v49(target)
     local done      = false
     local conn
     conn = RunService.RenderStepped:Connect(function()
-        if done or _G.HitboxDuration < tick() - startTime then
-            if conn then conn:Disconnect() end
-            if visual and visual.Parent then visual:Destroy() end
-            return
-        end
-        if not visual or not visual.Parent then
+        if done or _G.HitboxDuration < tick() - startTime or not (visual and visual.Parent) then
             if conn then conn:Disconnect() end
             if visual and visual.Parent then visual:Destroy() end
             return
@@ -207,9 +202,88 @@ local function v49(target)
 end
 
 -- ============================================================
---  AUTO BLOCK DETECT (event-driven)
+--  ID FAILSAFE (from Auto Block v1.0 by RFS)
+--  Direct-fire security backup when name filter misses.
+--  Fires instantly on killer HRP sound addition when:
+--    - killer within Range (default 15 studs)
+--    - killer facing player (dot > 0.3)
+--    - sound matches a known ability ID
 -- ============================================================
-_G.BlockAbilityNames = {
+local IDFailsafe = {
+    Range           = 15,
+    FacingThreshold = 0.3,
+    FiredCount      = 0,
+    LastFire        = 0,
+    Enabled         = true,
+}
+
+-- Known killer ability sound IDs (from Auto Block v1.0 by RFS)
+local KILLER_SOUND_IDS = {
+    ["rbxassetid://102228729296384"] = true,
+    ["rbxassetid://140242176732868"] = true,
+    ["rbxassetid://112809109188560"] = true,
+    ["rbxassetid://136323728355613"] = true,
+    ["rbxassetid://115026634746636"] = true,
+    ["rbxassetid://84116622032112"]  = true,
+    ["rbxassetid://108907358619313"] = true,
+    ["rbxassetid://127793641088496"] = true,
+    ["rbxassetid://86174610237192"]  = true,
+    ["rbxassetid://95079963655241"]  = true,
+    ["rbxassetid://101199185291628"] = true,
+    ["rbxassetid://119942598489800"] = true,
+    ["rbxassetid://84307400688050"]  = true,
+    ["rbxassetid://113037804008732"] = true,
+    ["rbxassetid://105200830849301"] = true,
+    ["rbxassetid://75330693422988"]  = true,
+    ["rbxassetid://82221759983649"]  = true,
+    ["rbxassetid://81702359653578"]  = true,
+    ["rbxassetid://108610718831698"] = true,
+    ["rbxassetid://112395455254818"] = true,
+    ["rbxassetid://109431876587852"] = true,
+    ["rbxassetid://109348678063422"] = true,
+    ["rbxassetid://85853080745515"]  = true,
+    ["rbxassetid://98733709078792"]  = true,
+    ["rbxassetid://105840448036441"] = true,
+    ["rbxassetid://114742322778642"] = true,
+    ["rbxassetid://105415540898010"] = true,
+    ["rbxassetid://106300477136129"] = true,
+    ["rbxassetid://80516583309685"]  = true,
+    ["rbxassetid://116581754553533"] = true,
+    ["rbxassetid://71834552297085"]  = true,
+    ["rbxassetid://119583605486352"] = true,
+    ["rbxassetid://117173212095661"] = true,
+    ["rbxassetid://104910828105172"] = true,
+    ["rbxassetid://79980897195554"]  = true,
+    ["rbxassetid://116527305931161"] = true,
+    ["rbxassetid://131406927389838"] = true,
+    ["rbxassetid://94317217837143"]  = true,
+    ["rbxassetid://121954639447247"] = true,
+    ["rbxassetid://128856426573270"] = true,
+    ["rbxassetid://131123355704017"] = true,
+    ["rbxassetid://107444859834748"] = true,
+    ["rbxassetid://133709029886490"] = true,
+}
+
+local function soundMatchesBlock(sound)
+    if not sound then return false end
+    local sid = tostring(sound.SoundId)
+    if KILLER_SOUND_IDS[sid] then return true end
+    local num = sid:match("%d+")
+    if num then return KILLER_SOUND_IDS["rbxassetid://" .. num] == true end
+    return false
+end
+
+-- Coordination: only fire ID when name filter misses
+local lastNameBlockTime = 0
+local NAME_RECENT_WINDOW = 0.1  -- if name fired within 100ms, ID stays silent
+
+-- Forward decl (set later after UI created)
+local updateIDStatusUI
+
+-- ============================================================
+--  NAME-FILTER AUTO BLOCK (existing box path)
+-- ============================================================
+local BLOCK_ABILITY_NAMES = {
     "PERFORATING", "LACERATE", "EVISCERATE", "CARVING SLASH",
     "STAB", "TAG", "SLASH", "ENRAGED SLASH",
     "M1", "BASIC", "SWING", "WHOOSH", "ATTACK",
@@ -220,11 +294,11 @@ local function normName(s)
 end
 
 local ATTACK_PATTERNS = {}
-for _, n in ipairs(_G.BlockAbilityNames) do
+for _, n in ipairs(BLOCK_ABILITY_NAMES) do
     ATTACK_PATTERNS[normName(n)] = true
 end
 
-local function nameMatchesBlock(raw)
+local function matchesAttack(raw)
     if type(raw) ~= "string" or raw == "" then return false end
     local n = normName(raw)
     if n == "" then return false end
@@ -233,7 +307,6 @@ local function nameMatchesBlock(raw)
     end
     return false
 end
-local matchesAttack = nameMatchesBlock
 
 local NON_COMBAT_ANIM = {
     idle=true, walk=true, run=true, jump=true, fall=true, sprint=true,
@@ -259,6 +332,7 @@ local function nearPlayerForM1(char)
 end
 
 local BLOCK_ANIM_IDS, BLOCK_SOUND_IDS = {}, {}
+
 local function extractAssetIds(value, output, depth)
     depth = depth or 0
     if depth > 8 or value == nil then return end
@@ -281,7 +355,7 @@ local function collectNamedAssets(container, output, depth)
     if type(container) ~= "table" or depth > 6 then return end
     for name, value in pairs(container) do
         if type(name) == "string" then
-            if nameMatchesBlock(name) then extractAssetIds(value, output, 0)
+            if matchesAttack(name) then extractAssetIds(value, output, 0)
             elseif type(value) == "table" then collectNamedAssets(value, output, depth + 1) end
         end
     end
@@ -332,21 +406,58 @@ local function blockDistanceOK(killer)
     return (kRoot.Position - myRoot.Position).Magnitude < 55
 end
 
-local function triggerAB(killer, source, sourceTag)
+-- Direct ID fire (bypasses box check - killer already confirmed in range+facing)
+local function fireIDFailsafe(killer, sourceLabel)
+    if not IDFailsafe.Enabled then return false end
+    if not _G.AutoBlockEnabled or isPlayerKillerSafe() then return false end
+    local now = os.clock()
+    -- Name filter caught it - stay silent
+    if now - lastNameBlockTime < NAME_RECENT_WINDOW then return false end
+    -- ID self-debounce
+    if now - IDFailsafe.LastFire < 0.05 then return false end
+
+    IDFailsafe.LastFire = now
+    IDFailsafe.FiredCount = IDFailsafe.FiredCount + 1
+
+    -- Direct fire (fastest path - no physics query)
+    v26()
+
+    -- Warn user
+    pcall(function()
+        WindUI:Notify({
+            Title    = "ID Failsafe Triggered",
+            Content  = "Name filter MISSED an attack! ID failsafe caught it (source: " ..
+                        tostring(sourceLabel or "sound") .. "). Total triggers: " .. IDFailsafe.FiredCount,
+            Duration = 6,
+            Icon     = "alert-triangle",
+        })
+    end)
+
+    if updateIDStatusUI then
+        pcall(updateIDStatusUI, true, IDFailsafe.FiredCount)
+    end
+    return true
+end
+
+-- Name block fires through box check
+local function triggerAB(killer, source)
     if not killer or not killer.Parent then return end
     if not _G.AutoBlockEnabled or isPlayerKillerSafe() then return end
-    if not sourceTag or _G.AutoBlockMode ~= sourceTag then return end
-    if sourceTag ~= "Ids" and not blockDistanceOK(killer) then return end
+    if not blockDistanceOK(killer) then return end
     local now = os.clock()
-    blockDebounces[killer] = blockDebounces[killer] or {}
-    local last = blockDebounces[killer]._any or 0
-    if now - last < 0.012 then return end
-    blockDebounces[killer]._any = now
-    blockDebounces[killer][source] = now
+    local d = blockDebounces[killer] or {}
+    blockDebounces[killer] = d
+    if now - (d._any or 0) < 0.012 then return end
+    d._any = now
+    d[source] = now
+    lastNameBlockTime = now
     pcall(v49, killer)
 end
 
-local ABDetect = { running = false, hooked = {}, folderConn = nil, scanConn = nil }
+-- ============================================================
+--  KILLER HOOK (name + ID failsafe combined)
+-- ============================================================
+local ABDetect = { running = false, hooked = {}, folderConn = nil, pfConn = nil, scanConn = nil }
 
 local function ab_unhook(killer)
     local data = ABDetect.hooked[killer]
@@ -356,8 +467,7 @@ local function ab_unhook(killer)
 end
 
 local function ab_hookKiller(killer)
-    if not killer or not killer:IsA("Model") then return end
-    if ABDetect.hooked[killer] then return end
+    if not killer or not killer:IsA("Model") or ABDetect.hooked[killer] then return end
     local data = {
         conns    = {},
         sounds   = setmetatable({}, { __mode = "k" }),
@@ -366,11 +476,8 @@ local function ab_hookKiller(killer)
     }
     ABDetect.hooked[killer] = data
     local function add(c) data.conns[#data.conns + 1] = c; return c end
-    local function idsTrigger(why)
-        if not _G.AutoBlockEnabled or isPlayerKillerSafe() then return end
-        if _G.AutoBlockMode ~= "Ids" then return end
-        triggerAB(killer, why or "Ids", "Ids")
-    end
+
+    -- ---- NAME FILTER ----
     local function hookAnimator()
         local hum = killer:FindFirstChildOfClass("Humanoid")
         if not hum then return end
@@ -379,42 +486,28 @@ local function ab_hookKiller(killer)
         data.animator = an
         add(an.AnimationPlayed:Connect(function(track)
             if not _G.AutoBlockEnabled or isPlayerKillerSafe() then return end
-            local mode = _G.AutoBlockMode
             local anim = track and track.Animation
             if not anim then return end
-            local full = tostring(anim.AnimationId or "")
-            local id   = full:match("%d+")
+            local id   = tostring(anim.AnimationId or ""):match("%d+")
             local name = anim.Name or ""
-            if mode == "Ids" then return end
-            if mode ~= "Names" then return end
             if (id and BLOCK_ANIM_IDS[id]) or matchesAttack(name) or (id and matchesAttack(id)) then
-                triggerAB(killer, "AnimName", "Names"); return
+                triggerAB(killer, "AnimName"); return
             end
             if _G.AutoBlockM1 ~= false and not isNonCombatAnim(name) and nearPlayerForM1(killer) then
-                triggerAB(killer, "AnimM1", "Names")
+                triggerAB(killer, "AnimM1")
             end
         end))
     end
     hookAnimator()
-    local function idsSoundHit(sound)
-        if not sound or not sound:IsA("Sound") then return false end
-        local id = tostring(sound.SoundId):match("%d+")
-        return id and BLOCK_SOUND_IDS[id] or false
-    end
+
     local function hookOneSound(sound)
         if not sound:IsA("Sound") or data.sounds[sound] then return end
         data.sounds[sound] = true
         local function check()
             if not _G.AutoBlockEnabled or isPlayerKillerSafe() then return end
-            local mode = _G.AutoBlockMode
-            if mode == "Ids" then
-                if idsSoundHit(sound) then idsTrigger("SoundPlay") end
-                return
-            end
-            if mode ~= "Names" then return end
             local id = tostring(sound.SoundId):match("%d+")
             if (id and BLOCK_SOUND_IDS[id]) or matchesAttack(sound.Name) then
-                triggerAB(killer, "SoundName", "Names")
+                triggerAB(killer, "SoundName")
             end
         end
         add(sound.Played:Connect(check))
@@ -423,60 +516,113 @@ local function ab_hookKiller(killer)
         end))
         if sound.IsPlaying then task.defer(check) end
     end
+
     add(killer.DescendantAdded:Connect(function(d)
         if d:IsA("Humanoid") or d:IsA("Animator") then task.defer(hookAnimator)
-        elseif d:IsA("Sound") then
-            if _G.AutoBlockEnabled and _G.AutoBlockMode == "Ids" and not isPlayerKillerSafe() then
-                if idsSoundHit(d) then idsTrigger("SoundAdd") end
-            end
-            hookOneSound(d)
-        end
+        elseif d:IsA("Sound") then hookOneSound(d) end
     end))
     for _, d in ipairs(killer:GetDescendants()) do
         if d:IsA("Sound") then hookOneSound(d) end
     end
-    local lastSig = nil
+
     local ATTRS = { "AbilityName", "LastAbility", "CurrentAbility", "LastAbilityName", "Ability", "CurrentAttack" }
+    local lastSig
     local function abilitySignature()
-        local values = {}
-        for _, attribute in ipairs(ATTRS) do
-            values[#values + 1] = tostring(killer:GetAttribute(attribute) or "")
-        end
-        return table.concat(values, "|")
+        local v = {}
+        for _, a in ipairs(ATTRS) do v[#v + 1] = tostring(killer:GetAttribute(a) or "") end
+        return table.concat(v, "|")
     end
     lastSig = abilitySignature()
+
     local function onAbilityChange()
-        if _G.AutoBlockMode ~= "Names" or not _G.AutoBlockEnabled or isPlayerKillerSafe() then return end
+        if not _G.AutoBlockEnabled or isPlayerKillerSafe() then return end
         local alu = killer:GetAttribute("AbilityLastUsed") or 0
         if type(alu) == "number" and alu > (data.lastAlu or 0) then
             data.lastAlu = alu
             local matched, anyName = false, false
-            for _, attribute in ipairs(ATTRS) do
-                local val = killer:GetAttribute(attribute)
+            for _, a in ipairs(ATTRS) do
+                local val = killer:GetAttribute(a)
                 if type(val) == "string" and val ~= "" then
                     anyName = true
                     if matchesAttack(val) then matched = true; break end
                 end
             end
-            if matched or not anyName then triggerAB(killer, "AttrInc", "Names") end
+            if matched or not anyName then triggerAB(killer, "AttrInc") end
             return
         end
         local sig = abilitySignature()
         if sig == lastSig then return end
         lastSig = sig
-        for _, attribute in ipairs(ATTRS) do
-            local val = killer:GetAttribute(attribute)
+        for _, a in ipairs(ATTRS) do
+            local val = killer:GetAttribute(a)
             if type(val) == "string" and matchesAttack(val) then
-                triggerAB(killer, "Ability", "Names"); break
+                triggerAB(killer, "Ability"); break
             end
         end
     end
+
     for _, attr in ipairs({
         "AbilityLastUsed", "AbilitiesUsed", "AbilityName", "LastAbility",
         "CurrentAbility", "LastAbilityName", "Ability", "CurrentAttack",
     }) do
         add(killer:GetAttributeChangedSignal(attr):Connect(onAbilityChange))
     end
+
+    -- ---- ID FAILSAFE (fast path) ----
+    task.spawn(function()
+        local hrp = killer:FindFirstChild("HumanoidRootPart")
+            or killer:FindFirstChild("RootPart")
+            or killer:WaitForChild("HumanoidRootPart", 5)
+        if not hrp or not killer.Parent then return end
+
+        local function evalSound(sound)
+            if not IDFailsafe.Enabled or not _G.AutoBlockEnabled then return end
+            if isPlayerKillerSafe() then return end
+            if not sound:IsA("Sound") then return end
+            if not soundMatchesBlock(sound) then return end
+
+            -- Range + facing check inline (fast)
+            local myChar = LocalPlayer.Character
+            local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
+            if not myHRP then return end
+            if not hrp.Parent then return end
+
+            local diff = hrp.Position - myHRP.Position
+            local mag = diff.Magnitude
+            if mag > IDFailsafe.Range then return end
+            if mag > 0 then
+                local dot = hrp.CFrame.LookVector:Dot(diff.Unit)
+                if dot < IDFailsafe.FacingThreshold then return end
+            end
+
+            fireIDFailsafe(killer, sound.Name)
+        end
+
+        local function watchSound(sound)
+            if not sound:IsA("Sound") then return end
+            local id
+            if not sound:GetAttribute("__IDFSHooked") then
+                sound:SetAttribute("__IDFSHooked", true)
+                id = sound:GetPropertyChangedSignal("SoundId"):Connect(function() evalSound(sound) end)
+                add(id)
+                local p = sound.Played:Connect(function() evalSound(sound) end)
+                add(p)
+            end
+            if soundMatchesBlock(sound) then task.defer(evalSound, sound) end
+        end
+
+        -- DescendantAdded on HRP catches newly created ability sounds
+        local descConn = hrp.DescendantAdded:Connect(function(d)
+            if d:IsA("Sound") then watchSound(d) end
+        end)
+        add(descConn)
+
+        -- Existing sounds
+        for _, d in ipairs(hrp:GetDescendants()) do
+            if d:IsA("Sound") then watchSound(d) end
+        end
+    end)
+
     add(killer.AncestryChanged:Connect(function(_, p)
         if not p then ab_unhook(killer) end
     end))
@@ -486,6 +632,7 @@ local function StartABDetect()
     if ABDetect.running then return end
     ABDetect.running = true
     pcall(scanAllKillerAssets)
+
     local function mount(kf)
         if not kf then return end
         for _, k in ipairs(kf:GetChildren()) do
@@ -496,6 +643,7 @@ local function StartABDetect()
             if ABDetect.running and ch:IsA("Model") then task.defer(ab_hookKiller, ch) end
         end)
     end
+
     local pf = Workspace:FindFirstChild("Players")
     local kf = pf and pf:FindFirstChild("Killers")
     if kf then mount(kf) end
@@ -506,10 +654,11 @@ local function StartABDetect()
             end
         end)
     end
+
     ABDetect.scanConn = task.spawn(function()
         while ABDetect.running do
             task.wait(20)
-            if ABDetect.running and _G.AutoBlockMode == "Names" then
+            if ABDetect.running then
                 local n = 0; for _ in pairs(BLOCK_SOUND_IDS) do n += 1; break end
                 if n == 0 then pcall(scanAllKillerAssets) end
             end
@@ -869,25 +1018,20 @@ function GH_Aimbot_Stop()
 end
 
 -- ============================================================
---  SILENT AIM (Crystal / Dusekkar)
+--  SILENT AIM
 -- ============================================================
-local Silent = {
-    crystal = false, crystalPred = 2.5, crystalY = 1.5,
-    dusk = false, duskPred = 0.5, hooked = false,
-}
+local Silent = { crystal = false, crystalPred = 2.5, crystalY = 1.5, dusk = false, duskPred = 0.5, hooked = false }
 
 local function Silent_GetNearestKillerModel(maxDist)
     maxDist = maxDist or math.huge
     local my = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
     if not my then return nil end
     local best, bestD = nil, maxDist
-    local pf = Workspace:FindFirstChild("Players")
-    local kf = pf and pf:FindFirstChild("Killers")
+    local pf = Workspace:FindFirstChild("Players"); local kf = pf and pf:FindFirstChild("Killers")
     if not kf then return nil end
     for _, m in ipairs(kf:GetChildren()) do
         if m:IsA("Model") and m ~= LocalPlayer.Character then
-            local hrp = m:FindFirstChild("HumanoidRootPart")
-            local hum = m:FindFirstChildOfClass("Humanoid")
+            local hrp = m:FindFirstChild("HumanoidRootPart"); local hum = m:FindFirstChildOfClass("Humanoid")
             if hrp and hum and hum.Health > 0 then
                 local d = (hrp.Position - my.Position).Magnitude
                 if d < bestD then bestD, best = d, m end
@@ -902,8 +1046,7 @@ local function Silent_aimCamCF()
     local my = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
     local cam = Workspace.CurrentCamera
     if not (killer and my and cam) then return nil end
-    local hrp = killer:FindFirstChild("HumanoidRootPart")
-    local hum = killer:FindFirstChildOfClass("Humanoid")
+    local hrp = killer:FindFirstChild("HumanoidRootPart"); local hum = killer:FindFirstChildOfClass("Humanoid")
     if not hrp then return nil end
     local pos = hrp.Position
     pcall(function()
@@ -922,8 +1065,7 @@ end
 local function Silent_aimMousePos()
     local killer = Silent_GetNearestKillerModel(math.huge)
     if not killer then return nil end
-    local hrp = killer:FindFirstChild("HumanoidRootPart")
-    local hum = killer:FindFirstChildOfClass("Humanoid")
+    local hrp = killer:FindFirstChild("HumanoidRootPart"); local hum = killer:FindFirstChildOfClass("Humanoid")
     if not hrp then return nil end
     local pos = hrp.Position
     pcall(function()
@@ -939,9 +1081,7 @@ end
 
 local function Silent_getRF()
     local candidates = {}
-    local function consider(obj)
-        if obj and obj:IsA("RemoteFunction") then candidates[#candidates + 1] = obj end
-    end
+    local function consider(obj) if obj and obj:IsA("RemoteFunction") then candidates[#candidates + 1] = obj end end
     pcall(function()
         local mods = ReplicatedStorage:FindFirstChild("Modules")
         local net = mods and mods:FindFirstChild("Network")
@@ -972,9 +1112,7 @@ local function Silent_install()
     if not rf then
         task.spawn(function()
             for _ = 1, 25 do
-                task.wait(0.4)
-                rf = Silent_getRF()
-                if rf then break end
+                task.wait(0.4); rf = Silent_getRF(); if rf then break end
             end
             if rf and not Silent.hooked then Silent_install() end
         end)
@@ -988,12 +1126,10 @@ local function Silent_install()
             hookfunction(old, function(...)
                 local name = ({...})[1]
                 if name == "GetCameraCF" and Silent.crystal and not KillerState.isKiller then
-                    local cf = Silent_aimCamCF()
-                    if cf then return cf end
+                    local cf = Silent_aimCamCF(); if cf then return cf end
                 end
                 if name == "GetMousePosition" and Silent.dusk and not KillerState.isKiller then
-                    local p = Silent_aimMousePos()
-                    if p then return p end
+                    local p = Silent_aimMousePos(); if p then return p end
                 end
                 return old(...)
             end)
@@ -1004,12 +1140,10 @@ local function Silent_install()
             local old = rf.OnClientInvoke
             rf.OnClientInvoke = function(name, ...)
                 if name == "GetCameraCF" and Silent.crystal and not KillerState.isKiller then
-                    local cf = Silent_aimCamCF()
-                    if cf then return cf end
+                    local cf = Silent_aimCamCF(); if cf then return cf end
                 end
                 if name == "GetMousePosition" and Silent.dusk and not KillerState.isKiller then
-                    local p = Silent_aimMousePos()
-                    if p then return p end
+                    local p = Silent_aimMousePos(); if p then return p end
                 end
                 if type(old) == "function" then return old(name, ...) end
             end
@@ -1021,12 +1155,10 @@ end
 task.defer(Silent_install)
 
 -- ============================================================
---  MOSQUITO (Auto Backstab)
+--  MOSQUITO
 -- ============================================================
-local Mosquito = {
-    enabled = false, speed = 42, offset = 3, maxDist = 40,
-    normalRange = 3, crouchRange = 3, duration = 0.35, busy = false,
-}
+local Mosquito = { enabled = false, speed = 42, offset = 3, maxDist = 40,
+    normalRange = 3, crouchRange = 3, duration = 0.35, busy = false }
 local STAB_ANIMS = {
     ["106086955212611"] = "normal",
     ["100725497418533"] = "normal",
@@ -1039,8 +1171,7 @@ local function MQ_GetNearestKillerRoot(maxD)
     local char = LocalPlayer.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if not hrp then return nil end
-    local pf = Workspace:FindFirstChild("Players")
-    local kf = pf and pf:FindFirstChild("Killers")
+    local pf = Workspace:FindFirstChild("Players"); local kf = pf and pf:FindFirstChild("Killers")
     if not kf then return nil end
     local best, bestD = nil, math.huge
     local origin = hrp.Position
@@ -1059,8 +1190,7 @@ local function MQ_GetNearestKillerRoot(maxD)
 end
 
 local function MQ_Lunge(behindOffset)
-    if Mosquito.busy then return end
-    if not Mosquito.enabled or KillerState.isKiller or KillerState.suspended then return end
+    if Mosquito.busy or not Mosquito.enabled or KillerState.isKiller then return end
     Mosquito.busy = true
     task.spawn(function()
         local ok, err = pcall(function()
@@ -1069,8 +1199,7 @@ local function MQ_Lunge(behindOffset)
             if not hrp then return end
             local untilT = tick() + (Mosquito.duration or 0.35)
             while tick() < untilT do
-                if not Mosquito.enabled or KillerState.isKiller then break end
-                if not (hrp and hrp.Parent) then break end
+                if not Mosquito.enabled or KillerState.isKiller or not (hrp and hrp.Parent) then break end
                 local target = MQ_GetNearestKillerRoot()
                 if not (target and target.Parent) then break end
                 local dest = target.Position - target.CFrame.LookVector * (behindOffset or Mosquito.offset or 3)
@@ -1083,8 +1212,7 @@ local function MQ_Lunge(behindOffset)
                 end
                 local elapsed = 1 - math.clamp((untilT - tick()) / (Mosquito.duration or 0.35), 0, 1)
                 local ease = elapsed * elapsed * (3 - 2 * elapsed)
-                local base = (Mosquito.speed or 42)
-                local speed = base * (0.55 + ease * 0.9)
+                local speed = (Mosquito.speed or 42) * (0.55 + ease * 0.9)
                 local step = math.min(speed * dt, dist * 0.55)
                 local pos = hrp.Position + delta.Unit * step
                 local look = (target.Position - pos)
@@ -1101,25 +1229,18 @@ local function MQ_Lunge(behindOffset)
 end
 
 local function MQ_OnAnim(track)
-    if not Mosquito.enabled or Mosquito.busy then return end
-    if KillerState.isKiller or KillerState.suspended then return end
-    local anim = track and track.Animation
-    if not anim then return end
-    local id = tostring(anim.AnimationId):match("%d+")
-    if not id then return end
-    local kind = STAB_ANIMS[id]
-    if not kind then return end
-    local off = (kind == "crouch") and (Mosquito.crouchRange or 3) or (Mosquito.normalRange or 3)
-    MQ_Lunge(off)
+    if not Mosquito.enabled or Mosquito.busy or KillerState.isKiller then return end
+    local anim = track and track.Animation; if not anim then return end
+    local id = tostring(anim.AnimationId):match("%d+"); if not id then return end
+    local kind = STAB_ANIMS[id]; if not kind then return end
+    MQ_Lunge((kind == "crouch") and (Mosquito.crouchRange or 3) or (Mosquito.normalRange or 3))
 end
 
 local function MQ_HookCharacter(char)
     if not char then return end
     task.spawn(function()
-        local hum = char:WaitForChild("Humanoid", 8)
-        if not hum then return end
-        local an = hum:FindFirstChildOfClass("Animator") or hum:WaitForChild("Animator", 5)
-        if not an then return end
+        local hum = char:WaitForChild("Humanoid", 8); if not hum then return end
+        local an = hum:FindFirstChildOfClass("Animator") or hum:WaitForChild("Animator", 5); if not an then return end
         an.AnimationPlayed:Connect(function(track) pcall(MQ_OnAnim, track) end)
     end)
 end
@@ -1136,12 +1257,52 @@ local Window = WindUI:CreateWindow({
     Folder       = "DepressedHub",
     Size         = UDim2.fromOffset(620, 480),
     Transparent  = true,
-    Theme        = "DepressedPurple",
+    Theme        = "DepressedGrey",
     Resizable    = true,
     SideBarWidth = 180,
     HideSearchBar = true,
     User = { Enabled = true, Anonymous = true },
 })
+
+-- Rectangular + bigger text post-process
+task.spawn(function()
+    local function findGui()
+        local cg = game:GetService("CoreGui")
+        for _, g in ipairs(cg:GetChildren()) do
+            if g:IsA("ScreenGui") and (g.Name:find("WindUI") or g.Name:find("Depressed")) then return g end
+        end
+        local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        if pg then
+            for _, g in ipairs(pg:GetChildren()) do
+                if g:IsA("ScreenGui") and (g.Name:find("WindUI") or g.Name:find("Depressed")) then return g end
+            end
+        end
+        return nil
+    end
+    local gui
+    for _ = 1, 20 do
+        task.wait(0.15); gui = findGui(); if gui then break end
+    end
+    if not gui then return end
+    local function style(el)
+        if el:IsA("UICorner") then
+            el.CornerRadius = UDim.new(0, 0)
+        elseif el:IsA("UIStroke") then
+            pcall(function() el.LineJoinMode = Enum.LineJoinMode.Miter end)
+        elseif el:IsA("TextLabel") or el:IsA("TextButton") or el:IsA("TextBox") then
+            if not el:GetAttribute("__BigText") then
+                task.defer(function()
+                    if el and el.Parent and not el:GetAttribute("__BigText") and el.TextSize > 0 then
+                        el:SetAttribute("__BigText", true)
+                        el.TextSize = math.floor(el.TextSize * 1.2)
+                    end
+                end)
+            end
+        end
+    end
+    for _, d in ipairs(gui:GetDescendants()) do style(d) end
+    gui.DescendantAdded:Connect(style)
+end)
 
 -- ============================================================
 --  TAB: ESP
@@ -1201,8 +1362,6 @@ PlayerESPSec:Toggle({ Title = "Survivor ESP", Value = false,
     Callback = function(v) ESP_Settings.survivorESP = v; updatePlayerESP() end })
 PlayerESPSec:Colorpicker({ Title = "Survivor Color", Default = ESP_Settings.survivorColor,
     Callback = function(c) ESP_Settings.survivorColor = c; updatePlayerESP() end })
-
-task.spawn(function() while task.wait(0.5) do pcall(updatePlayerESP) end end)
 
 local ObjectESPData = {}
 local ESPSettings = {
@@ -1339,7 +1498,12 @@ ObjESPSec:Toggle({ Title = "TwoTime Respawn ESP", Value = false,
 ObjESPSec:Colorpicker({ Title = "Respawn Color", Default = ESPSettings.twoTimeRespawnColor,
     Callback = function(c) ESPSettings.twoTimeRespawnColor = c; updateObjectsESP() end })
 
-task.spawn(function() while task.wait(0.5) do pcall(updateObjectsESP) end end)
+task.spawn(function()
+    while task.wait(0.5) do
+        pcall(updatePlayerESP)
+        pcall(updateObjectsESP)
+    end
+end)
 
 -- ============================================================
 --  TAB: STAMINA
@@ -1359,8 +1523,8 @@ local function readStamina()
         and pg.TemporaryUI.PlayerInfo.Bars:FindFirstChild("Stamina")
         and pg.TemporaryUI.PlayerInfo.Bars.Stamina:FindFirstChild("Amount")
     if not amount then return nil end
-    local cur, max = amount.Text:match("(%d+)%s*/%s*(%d+)")
-    return tonumber(cur), tonumber(max)
+    local cur = amount.Text:match("(%d+)%s*/%s*(%d+)")
+    return tonumber(cur)
 end
 
 local function forceUnsprint()
@@ -1371,8 +1535,7 @@ end
 
 RunService.Heartbeat:Connect(function()
     if not getgenv().SM_Enabled then return end
-    local cur = readStamina()
-    if not cur then return end
+    local cur = readStamina(); if not cur then return end
     if cur <= getgenv().SM_Threshold then
         local mod = getgenv()._SharedSprintMod or getgenv().SprintModule
         if not mod then return end
@@ -1406,16 +1569,12 @@ StaminaMainSec:Toggle({ Title = "Remove Movement Lock", Value = false,
         getgenv()._disableDirMovementEnabled = on
         if on then
             local function bind()
-                local sm = workspace:FindFirstChild("SpeedMultipliers", true)
-                if not sm then return end
+                local sm = workspace:FindFirstChild("SpeedMultipliers", true); if not sm then return end
                 if getgenv()._disableDirMovConn then getgenv()._disableDirMovConn:Disconnect() end
                 getgenv()._disableDirMovConn = sm.ChildAdded:Connect(function(child)
-                    if child.Name == "DirectionalMovement" and getgenv()._disableDirMovementEnabled then
-                        child:Destroy()
-                    end
+                    if child.Name == "DirectionalMovement" and getgenv()._disableDirMovementEnabled then child:Destroy() end
                 end)
-                local dm = sm:FindFirstChild("DirectionalMovement")
-                if dm then dm:Destroy() end
+                local dm = sm:FindFirstChild("DirectionalMovement"); if dm then dm:Destroy() end
             end
             bind()
             if getgenv()._disableDirMovRehookConn then getgenv()._disableDirMovRehookConn:Disconnect() end
@@ -1423,26 +1582,20 @@ StaminaMainSec:Toggle({ Title = "Remove Movement Lock", Value = false,
                 if d.Name == "SpeedMultipliers" and getgenv()._disableDirMovementEnabled then bind() end
             end)
         else
-            if getgenv()._disableDirMovConn then
-                getgenv()._disableDirMovConn:Disconnect(); getgenv()._disableDirMovConn = nil
-            end
-            if getgenv()._disableDirMovRehookConn then
-                getgenv()._disableDirMovRehookConn:Disconnect(); getgenv()._disableDirMovRehookConn = nil
-            end
+            if getgenv()._disableDirMovConn then getgenv()._disableDirMovConn:Disconnect(); getgenv()._disableDirMovConn = nil end
+            if getgenv()._disableDirMovRehookConn then getgenv()._disableDirMovRehookConn:Disconnect(); getgenv()._disableDirMovRehookConn = nil end
         end
     end })
 
 task.spawn(function()
-    local ok, mod = pcall(function()
-        return require(ReplicatedStorage.Systems.Character.Game.Sprinting)
-    end)
+    local ok, mod = pcall(function() return require(ReplicatedStorage.Systems.Character.Game.Sprinting) end)
     getgenv()._SharedSprintMod = ok and mod or {}
 end)
 
-getgenv().SprintDefaults  = {}
-getgenv().StaminaStats    = { MaxStamina = 100, MinStamina = 0, StaminaGain = 20, StaminaLoss = 10, SprintSpeed = 26 }
-getgenv().StaminaToggles  = { MaxStamina = false, MinStamina = false, StaminaGain = false, StaminaLoss = false, SprintSpeed = false }
-getgenv().InfEnabled      = false
+getgenv().SprintDefaults = {}
+getgenv().StaminaStats   = { MaxStamina = 100, MinStamina = 0, StaminaGain = 20, StaminaLoss = 10, SprintSpeed = 26 }
+getgenv().StaminaToggles = { MaxStamina = false, MinStamina = false, StaminaGain = false, StaminaLoss = false, SprintSpeed = false }
+getgenv().InfEnabled     = false
 
 local function saveSprintDefault(key)
     local mod = getgenv().SprintModule or getgenv()._SharedSprintMod
@@ -1453,8 +1606,7 @@ end
 
 StaminaMainSec:Toggle({ Title = "Inf Stamina", Value = false,
     Callback = function(on)
-        saveSprintDefault("StaminaLoss")
-        getgenv().InfEnabled = on
+        saveSprintDefault("StaminaLoss"); getgenv().InfEnabled = on
         local mod = getgenv().SprintModule or getgenv()._SharedSprintMod
         if mod then mod.StaminaLoss = on and 0 or (getgenv().SprintDefaults.StaminaLoss or 10) end
     end })
@@ -1465,17 +1617,13 @@ StaminaMainSec:Toggle({ Title = "No Stamina Cooldown", Value = false,
             if getgenv().VX_NoStaminaCooldownConn then return end
             getgenv().VX_NoStaminaCooldownConn = RunService.Heartbeat:Connect(function()
                 if not getgenv().VX_NoStaminaPenalty then return end
-                local char = LocalPlayer.Character
-                if not char then return end
+                local char = LocalPlayer.Character; if not char then return end
                 local mod = getgenv()._SharedSprintMod
                 if mod then mod.timeUntilStaminaRecovers = 0 end
-                if char:GetAttribute("StaminaPenaltyActive") then
-                    char:SetAttribute("StaminaPenaltyActive", nil)
-                end
+                if char:GetAttribute("StaminaPenaltyActive") then char:SetAttribute("StaminaPenaltyActive", nil) end
             end)
         elseif getgenv().VX_NoStaminaCooldownConn then
-            getgenv().VX_NoStaminaCooldownConn:Disconnect()
-            getgenv().VX_NoStaminaCooldownConn = nil
+            getgenv().VX_NoStaminaCooldownConn:Disconnect(); getgenv().VX_NoStaminaCooldownConn = nil
         end
     end })
 
@@ -1485,15 +1633,12 @@ local function createStatInput(name, label, key, default)
             if on then saveSprintDefault(key) end
             getgenv().StaminaToggles[key] = on
             local mod = getgenv().SprintModule or getgenv()._SharedSprintMod
-            if not on and mod and getgenv().SprintDefaults[key] ~= nil then
-                mod[key] = getgenv().SprintDefaults[key]
-            end
+            if not on and mod and getgenv().SprintDefaults[key] ~= nil then mod[key] = getgenv().SprintDefaults[key] end
         end })
     StaminaCustomSec:Slider({ Title = label,
         Value = { Min = 0, Max = 300, Default = default }, Step = 1,
         Callback = function(v) getgenv().StaminaStats[key] = v end })
 end
-
 createStatInput("Max Stamina", "Max Stamina Value", "MaxStamina", 100)
 createStatInput("Min Stamina", "Min Stamina Value", "MinStamina", 0)
 createStatInput("Stamina Gain", "Stamina Gain Value", "StaminaGain", 20)
@@ -1529,9 +1674,6 @@ local MQSec     = PlayerTab:Section({ Title = "Mosquito (Backstab)", Icon = "act
 -- ---------- Auto Block ----------
 BlockSec:Toggle({ Title = "Enable Auto Block", Value = false,
     Callback = function(v) _G.AutoBlockEnabled = v; SyncABDetect() end })
-BlockSec:Dropdown({ Title = "Block Mode",
-    Values = { "Names", "Ids" }, Value = "Names",
-    Callback = function(v) _G.AutoBlockMode = v end })
 BlockSec:Toggle({ Title = "Allow M1 Auto Block", Value = true,
     Callback = function(v) _G.AutoBlockM1 = v end })
 BlockSec:Slider({ Title = "M1 Range",
@@ -1546,6 +1688,55 @@ BlockSec:Slider({ Title = "Hitbox Offset",
 BlockSec:Toggle({ Title = "Show Hitbox Visual", Value = _G.ShowHitboxVisual,
     Callback = function(v) _G.ShowHitboxVisual = v end })
 
+-- ---------- ID Failsafe (Security) ----------
+BlockSec:Divider({ Title = "ID Failsafe (Security Backup)" })
+
+local idStatusPara = BlockSec:Paragraph({
+    Title   = "ID Failsafe Status",
+    Content = "✅ GREEN - Name filter is catching all attacks (0 triggers)",
+})
+
+BlockSec:Slider({ Title = "ID Failsafe Range",
+    Value = { Min = 5, Max = 30, Default = IDFailsafe.Range }, Step = 1,
+    Callback = function(v) IDFailsafe.Range = v end })
+BlockSec:Slider({ Title = "ID Failsafe Facing Threshold",
+    Value = { Min = 0, Max = 1, Default = IDFailsafe.FacingThreshold }, Step = 0.05,
+    Callback = function(v) IDFailsafe.FacingThreshold = v end })
+
+BlockSec:Button({
+    Title = "Reset ID Failsafe Warning",
+    Callback = function()
+        IDFailsafe.FiredCount = 0
+        if updateIDStatusUI then pcall(updateIDStatusUI, false, 0) end
+        pcall(function()
+            WindUI:Notify({
+                Title = "ID Failsafe",
+                Content = "Warning counter reset to 0 (green)",
+                Duration = 3,
+            })
+        end)
+    end,
+})
+
+-- Live updater for the paragraph
+updateIDStatusUI = function(isRed, count)
+    if not idStatusPara then return end
+    local content
+    if isRed then
+        content = "🔴 RED - Name filter MISSED! (" .. tostring(count) ..
+                  " trigger" .. (count == 1 and "" or "s") .. ")"
+    else
+        content = "✅ GREEN - Name filter is catching all attacks (0 triggers)"
+    end
+    pcall(function()
+        if idStatusPara.Set then
+            idStatusPara:Set({ Content = content })
+        elseif idStatusPara.SetContent then
+            idStatusPara:SetContent(content)
+        end
+    end)
+end
+
 -- ---------- Auto Parry / Punch ----------
 local PunchSettings = { AutoPunch = false, PunchAim = false, AimDistance = 50 }
 
@@ -1554,23 +1745,21 @@ local function getTarget()
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if not hrp then return nil end
     local kf = Workspace:FindFirstChild("Players") and Workspace.Players:FindFirstChild("Killers")
-    if kf then
-        local best, bestDist = nil, math.huge
-        for _, m in ipairs(kf:GetChildren()) do
-            if m:IsA("Model") and m ~= char then
-                local kRoot = m:FindFirstChild("HumanoidRootPart")
-                if kRoot then
-                    local hum = m:FindFirstChildOfClass("Humanoid")
-                    if not hum or hum.Health > 0 then
-                        local d = (kRoot.Position - hrp.Position).Magnitude
-                        if d < bestDist then bestDist = d; best = m end
-                    end
+    if not kf then return nil end
+    local best, bestDist = nil, math.huge
+    for _, m in ipairs(kf:GetChildren()) do
+        if m:IsA("Model") and m ~= char then
+            local kRoot = m:FindFirstChild("HumanoidRootPart")
+            if kRoot then
+                local hum = m:FindFirstChildOfClass("Humanoid")
+                if not hum or hum.Health > 0 then
+                    local d = (kRoot.Position - hrp.Position).Magnitude
+                    if d < bestDist then bestDist = d; best = m end
                 end
             end
         end
-        if best then return best end
     end
-    return nil
+    return best
 end
 
 local function faceTarget(myHrp, targetHrp)
@@ -1648,8 +1837,7 @@ AimSec:Toggle({ Title = "Enable Auto Aim", Value = false,
         SurvivorPrefs.aimbot = v and true or false
         if KillerState.isKiller then
             AimbotSettings.GlobalAimbotEnabled = false
-            pcall(GH_Aimbot_Stop)
-            return
+            pcall(GH_Aimbot_Stop); return
         end
         AimbotSettings.GlobalAimbotEnabled = v
         if v then GH_Aimbot_Start() else GH_Aimbot_Stop() end
@@ -1789,8 +1977,7 @@ MoveAntisSec:Toggle({ Title = "Anti Slowness", Value = false,
         local function check(v)
             if not on or not v or not v:IsA("NumberValue") then return end
             if v.Name == "Sprinting" or v.Name:lower() == "emoting" then return end
-            if v.Name == "DirectionalMovement" or v.Name == "FixingGenerator"
-                or v.Name:upper() == "ENRAGED" then
+            if v.Name == "DirectionalMovement" or v.Name == "FixingGenerator" or v.Name:upper() == "ENRAGED" then
                 if v.Value < 1 then v.Value = 1 end
             elseif v.Value > 0.03 and v.Value < 1 then
                 v:Destroy()
@@ -1844,7 +2031,6 @@ local GenTab = Window:Tab({ Title = "Generator", Icon = "settings" })
 local GenSec = GenTab:Section({ Title = "Auto Generator", Icon = "cpu", Opened = true })
 
 local GenState = { Enabled = false, Cooldown = 4 }
-
 GenSec:Toggle({ Title = "Auto Generator", Value = false,
     Callback = function(v) GenState.Enabled = v end })
 GenSec:Slider({ Title = "Cooldown",
@@ -1868,18 +2054,15 @@ MiscSec:Keybind({ Title = "Menu Keybind", Value = "RightShift",
 MiscSec:Button({ Title = "Unload", Callback = function() WindUI:Destroy() end })
 
 -- ============================================================
---  HEARTBEAT (lighting)
+--  LIGHTING HEARTBEAT
 -- ============================================================
 RunService.Heartbeat:Connect(function()
+    if not _G.Fullbright and not _G.NoFog then return end
     if _G.Fullbright then
         Lighting.Brightness    = _G.Brightness > 0 and _G.Brightness or 2
         Lighting.GlobalShadows = false
-        if _G.NoFog then Lighting.FogEnd = 100000 end
-    else
-        Lighting.Brightness    = _G.Brightness
-        Lighting.GlobalShadows = _G.GlobalShadows
-        if _G.NoFog then Lighting.FogEnd = 100000 end
     end
+    if _G.NoFog then Lighting.FogEnd = 100000 end
 end)
 
 -- ============================================================
@@ -1890,4 +2073,4 @@ if LocalPlayer.Character then
     HDT_Animator = hum and hum:FindFirstChildOfClass("Animator")
 end
 
-print("[Depressed Hub] Loaded — purple theme, 5 tabs (ESP / Stamina / Player / Antis / Generator)")
+print("[Depressed Hub] Loaded — grey/rectangle theme, name-filter auto block + ID failsafe")
