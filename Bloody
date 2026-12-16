@@ -1954,59 +1954,545 @@ print("[Doey hub] Aimbot __namecall hook installed")
 
 lp.CharacterAdded:Connect(function() aimUnlock(true) end)
 
+
 local tabAimbot = win:Tab({ Title = "Aimbot", Icon = "crosshair" })
 
-local aimSec = tabAimbot:Section({ Title = "Enstrangle Aimbot", Opened = true })
-
-aimSec:Toggle({
-    Title    = "Enable Aimbot",
-    Desc     = "Lock onto nearest survivor on ability use",
-    Default  = false,
-    Callback = function(v)
-        pcall(function()
-            aim.enabled = v
-            if not v then aimUnlock() end
-        end)
-    end
-})
-
-aimSec:Toggle({
-    Title    = "Slash Releases Lock",
-    Desc     = "ON = slash unlocks target  |  OFF = only survivor death unlocks",
-    Default  = true,
-    Callback = function(v)
-        pcall(function() aim.slashUnlock = v end)
-    end
-})
-
-aimSec:Slider({
-    Title = "Max Distance",
-    Step  = 5,
-    Value = { Min = 10, Max = 150, Default = aim.maxDist },
-    Callback = function(v) pcall(function() aim.maxDist = v end) end
-})
-
-aimSec:Button({
-    Title    = "🔓 Manual Unlock",
-    Desc     = "Force-release current lock",
-    Callback = function() aimUnlock() end
-})
-
-local aimStatusPara = aimSec:Paragraph({ Title = "Status", Desc = "Waiting..." })
+-- Shared services aliases for GH Aimbot / Silent
+local LocalPlayer = lp
+local Workspace = svc.WS
+local ReplicatedStorage = svc.RS
+local RunService = svc.Run
+local KillerState = KillerState or { isKiller = false }
 task.spawn(function()
     while true do
-        task.wait(0.5)
-        pcall(function()
-            local s = aim.enabled and "🟢 ON" or "⚪ OFF"
-            local l = aim.locked  and "🔒 Locked" or "🔓 Unlocked"
-            local t = (aim.target and aim.target.Parent and aim.target.Parent.Name) or "None"
-            local sl = aim.slashUnlock and "Slash=Unlock" or "Slash=Keep"
-            aimStatusPara:Set({ Title = "Status", Desc = s .. " | " .. l .. "\nTarget: " .. t .. "\nMode: " .. sl })
-        end)
+        local c = lp.Character
+        KillerState.isKiller = c and c.Parent and c.Parent.Name == "Killers" or false
+        task.wait(0.4)
     end
 end)
 
+local AimbotSettings = {
+    GlobalAimbotEnabled     = false,
+    GlobalAimbotMode        = "Character Lock",
+    AimbotGH_Chance_Delay   = 0.3,
+    AimbotGH_Chance_FreezeChar = false,
+    AimbotGH_LockDuration_Guest1337 = 1.3,
+    AimbotGH_LockDuration_Shedlekey = 1.2,
+    AimbotGH_LockDuration_TwoTime   = 0.9,
+    AimbotGH_LockDuration_Chance    = 1.5,
+    AimbotGH_LockDuration_Pizza     = 1.2,
+    AimbotGH_LockDuration_JaneDoe   = 1.1,
+    AimbotGH_Prediction_Guest1337 = 0,
+    AimbotGH_Prediction_Shedlekey = 0,
+    AimbotGH_Prediction_TwoTime   = 0,
+    AimbotGH_Prediction_Chance    = 3,
+    AimbotGH_Prediction_Pizza     = 0,
+    AimbotGH_Prediction_JaneDoe   = 0,
+}
+GH_Aimbot = {
+    ActiveLock = { IsActive=false, Target=nil, StartTime=0, Mode="", Track=nil },
+    AnimationData = { Guest1337={}, Shedlekey={}, TwoTime={ ["100725497418533"]=true }, Chance={}, Pizza={ ["114155003741146"]=true }, JaneDoe={} },
+    AimbotValues = {
+        Guest1337 = { Enabled=false, Distance=50, LockDuration=1.3, Prediction=0 },
+        Shedlekey = { Enabled=false, Distance=29, LockDuration=1.2, Prediction=0 },
+        TwoTime   = { Enabled=false, Distance=29, LockDuration=0.9, Prediction=0 },
+        Chance    = { Enabled=false, LockDuration=1.5, Prediction=3, FreezeChar=false, Delay=0.3 },
+        Pizza     = { Enabled=false, Distance=50, LockDuration=1.2, Prediction=0, TargetMode="Nearest One" },
+        JaneDoe   = { Enabled=false, Distance=50, LockDuration=1.1, Prediction=0 },
+    },
+    Selected = {}, ActiveAnimLookup = {}, LastFinishedTrack = nil,
+    OriginalWalkSpeed = nil, GlobalMode = "Character Lock", _renderConn = nil, _built = false,
+}
+function GH_Aimbot_BuildAnimData()
+    local Assets = ReplicatedStorage:FindFirstChild("Assets"); if not Assets then return end
+    local folders = {}
+    local sv = Assets:FindFirstChild("Survivors"); if sv then table.insert(folders, sv) end
+    local skins = Assets:FindFirstChild("Skins"); local ss = skins and skins:FindFirstChild("Survivors"); if ss then table.insert(folders, ss) end
+    for _, folder in ipairs(folders) do
+        for _, d in ipairs(folder:GetDescendants()) do
+            if d:IsA("ModuleScript") and d.Name == "Config" then
+                local ok, res = pcall(require, d)
+                if ok and type(res) == "table" and type(res.Animations) == "table" then
+                    local a = res.Animations
+                    local function add(char, id)
+                        if id then local m = tostring(id):match("%d+"); if m and GH_Aimbot.AnimationData[char] then GH_Aimbot.AnimationData[char][m] = true end end
+                    end
+                    add("Guest1337", a.Punch); add("Guest1337", a.ParryPunch)
+                    add("Shedlekey", a.Slash); add("JaneDoe", a.Axe); add("Chance", a.AimGun)
+                end
+            end
+        end
+    end
+end
+function GH_Aimbot_RebuildLookup()
+    local lookup = {}
+    if not GH_Aimbot.Selected or #GH_Aimbot.Selected == 0 then GH_Aimbot.ActiveAnimLookup = {}; return end
+    for char, data in pairs(GH_Aimbot.AnimationData) do
+        if GH_Aimbot.AimbotValues[char] and GH_Aimbot.AimbotValues[char].Enabled then
+            for id in pairs(data) do lookup[id] = char end
+        end
+    end
+    GH_Aimbot.ActiveAnimLookup = lookup
+end
+function GH_Aimbot_ApplySelection()
+    for _, v in pairs(GH_Aimbot.AimbotValues) do v.Enabled = false end
+    if AimbotSettings.GlobalAimbotEnabled and GH_Aimbot.Selected and #GH_Aimbot.Selected > 0 then
+        for _, name in ipairs(GH_Aimbot.Selected) do
+            if GH_Aimbot.AimbotValues[name] then GH_Aimbot.AimbotValues[name].Enabled = true end
+        end
+    end
+    GH_Aimbot_RebuildLookup()
+end
+function GH_Aimbot_GetNearestKiller(maxDist)
+    local p = Workspace:FindFirstChild("Players"); local folder = p and p:FindFirstChild("Killers")
+    local char = LocalPlayer.Character; local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+    if not folder or not myRoot then return nil end
+    local best, bd = nil, maxDist
+    for _, k in ipairs(folder:GetChildren()) do
+        local kr = k:FindFirstChild("HumanoidRootPart"); local kh = k:FindFirstChildOfClass("Humanoid")
+        if kr and kh and kh.Health > 0 then
+            local d = (kr.Position - myRoot.Position).Magnitude
+            if d <= bd then bd = d; best = k end
+        end
+    end
+    return best
+end
+function GH_Aimbot_GetNearestSurvivor(maxDist, mode)
+    local p = Workspace:FindFirstChild("Players"); local folder = p and p:FindFirstChild("Survivors")
+    local char = LocalPlayer.Character; local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+    if not folder or not myRoot then return nil end
+    local best, bd = nil, (mode == "Lowest HP") and math.huge or maxDist
+    for _, s in ipairs(folder:GetChildren()) do
+        if s ~= char then
+            local sr = s:FindFirstChild("HumanoidRootPart"); local sh = s:FindFirstChildOfClass("Humanoid")
+            if sr and sh and sh.Health > 0 then
+                local d = (sr.Position - myRoot.Position).Magnitude
+                if d <= maxDist then
+                    if mode == "Lowest HP" then if sh.Health < bd then bd = sh.Health; best = s end
+                    else if d <= bd then bd = d; best = s end end
+                end
+            end
+        end
+    end
+    return best
+end
+function GH_Aimbot_FreezeChar(char, freeze)
+    local hum = char and char:FindFirstChildOfClass("Humanoid"); if not hum then return end
+    if freeze then
+        GH_Aimbot.OriginalWalkSpeed = GH_Aimbot.OriginalWalkSpeed or hum.WalkSpeed
+        hum.WalkSpeed = 0
+    elseif GH_Aimbot.OriginalWalkSpeed then
+        hum.WalkSpeed = GH_Aimbot.OriginalWalkSpeed; GH_Aimbot.OriginalWalkSpeed = nil
+    else hum.WalkSpeed = 16 end
+end
+function GH_Aimbot_CheckAnimations()
+    local char = LocalPlayer.Character; local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum or next(GH_Aimbot.ActiveAnimLookup) == nil then return nil, nil end
+    for _, track in ipairs(hum:GetPlayingAnimationTracks()) do
+        if track ~= GH_Aimbot.LastFinishedTrack and track.IsPlaying then
+            local id = tostring(track.Animation.AnimationId or ""):match("%d+")
+            local cn = id and GH_Aimbot.ActiveAnimLookup[id]
+            if cn then return cn, track end
+        end
+    end
+    return nil, nil
+end
+function GH_Aimbot_Start()
+    if GH_Aimbot._built then
+        GH_Aimbot.AimbotValues.Chance.FreezeChar = AimbotSettings.AimbotGH_Chance_FreezeChar
+        GH_Aimbot.AimbotValues.Chance.Delay = AimbotSettings.AimbotGH_Chance_Delay or 0.3
+        GH_Aimbot.AimbotValues.Chance.LockDuration = AimbotSettings.AimbotGH_LockDuration_Chance or 1.5
+        GH_Aimbot.AimbotValues.Chance.Prediction = AimbotSettings.AimbotGH_Prediction_Chance or 3
+        GH_Aimbot_ApplySelection(); return
+    end
+    GH_Aimbot._built = true
+    GH_Aimbot_BuildAnimData()
+    GH_Aimbot.AimbotValues.Chance.FreezeChar = AimbotSettings.AimbotGH_Chance_FreezeChar
+    GH_Aimbot.AimbotValues.Chance.Delay = AimbotSettings.AimbotGH_Chance_Delay or 0.3
+    GH_Aimbot.AimbotValues.Chance.LockDuration = AimbotSettings.AimbotGH_LockDuration_Chance or 1.5
+    GH_Aimbot.AimbotValues.Chance.Prediction = AimbotSettings.AimbotGH_Prediction_Chance or 3
+    GH_Aimbot.GlobalMode = AimbotSettings.GlobalAimbotMode
+    GH_Aimbot_ApplySelection()
+    local _frame = 0; local _cachedChar, _cachedTrack = nil, nil
+    local _chancePending = false
+    GH_Aimbot._renderConn = RunService.RenderStepped:Connect(function()
+        if not GH_Aimbot.Selected or #GH_Aimbot.Selected == 0 then return end
+        if GH_Aimbot.LastFinishedTrack and not GH_Aimbot.LastFinishedTrack.IsPlaying then GH_Aimbot.LastFinishedTrack = nil end
+        if next(GH_Aimbot.ActiveAnimLookup) == nil and not GH_Aimbot.ActiveLock.IsActive and not _chancePending then return end
+        local char = LocalPlayer.Character; local myRoot = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid"); if not myRoot then return end
+        if not GH_Aimbot.ActiveLock.IsActive then
+            if hum and hum.AutoRotate == false and not _chancePending then hum.AutoRotate = true end
+            _frame = _frame + 1
+            if _frame >= 3 then _frame = 0; _cachedChar, _cachedTrack = GH_Aimbot_CheckAnimations() end
+            if _cachedChar and _cachedTrack and not _chancePending then
+                local v = GH_Aimbot.AimbotValues[_cachedChar]; local target = nil
+                if _cachedChar == "Pizza" then
+                    target = GH_Aimbot_GetNearestSurvivor(v.Distance, v.TargetMode or "Nearest One")
+                elseif _cachedChar == "Chance" then
+                    target = GH_Aimbot_GetNearestKiller(9999)
+                else
+                    local useMax = (_cachedChar == "Guest1337" or _cachedChar == "JaneDoe")
+                    target = GH_Aimbot_GetNearestKiller(useMax and 9999 or v.Distance)
+                end
+                if target then
+                    local modeName, trackRef = _cachedChar, _cachedTrack
+                    _cachedChar = nil; _cachedTrack = nil
+                    local function activateLock(tgt, mode, track)
+                        if not GH_Aimbot._built then return end
+                        if GH_Aimbot.ActiveLock.IsActive then return end
+                        if not tgt or not tgt.Parent then return end
+                        GH_Aimbot.ActiveLock.IsActive = true
+                        GH_Aimbot.ActiveLock.Target = tgt
+                        GH_Aimbot.ActiveLock.StartTime = tick()
+                        GH_Aimbot.ActiveLock.Mode = mode
+                        GH_Aimbot.ActiveLock.Track = track
+                        local c = LocalPlayer.Character; local h = c and c:FindFirstChildOfClass("Humanoid")
+                        if h then h.AutoRotate = false end
+                        if mode == "Chance" and GH_Aimbot.AimbotValues.Chance.FreezeChar then
+                            pcall(GH_Aimbot_FreezeChar, c, true)
+                        end
+                    end
+                    if modeName == "Chance" then
+                        local delay = tonumber(AimbotSettings.AimbotGH_Chance_Delay) or tonumber(v and v.Delay) or 0
+                        GH_Aimbot.AimbotValues.Chance.Delay = delay
+                        if delay > 0 then
+                            _chancePending = true
+                            task.delay(delay, function()
+                                _chancePending = false
+                                activateLock(target, modeName, trackRef)
+                            end)
+                        else activateLock(target, modeName, trackRef) end
+                    else activateLock(target, modeName, trackRef) end
+                end
+            end
+            return
+        end
+        local mode = GH_Aimbot.ActiveLock.Mode; local v = GH_Aimbot.AimbotValues[mode]
+        local elapsed = tick() - GH_Aimbot.ActiveLock.StartTime
+        local tgt = GH_Aimbot.ActiveLock.Target
+        local tgtRoot = tgt and tgt:FindFirstChild("HumanoidRootPart")
+        local tgtHum  = tgt and tgt:FindFirstChildOfClass("Humanoid")
+        if elapsed > v.LockDuration or not tgtRoot or (tgtHum and tgtHum.Health <= 0) then
+            GH_Aimbot.LastFinishedTrack = GH_Aimbot.ActiveLock.Track
+            GH_Aimbot.ActiveLock.IsActive = false; GH_Aimbot.ActiveLock.Target = nil; GH_Aimbot.ActiveLock.Track = nil
+            if mode == "Chance" and v.FreezeChar then GH_Aimbot_FreezeChar(char, false) end
+            if hum then hum.AutoRotate = true end
+            return
+        end
+        local pos = tgtRoot.Position; local aimPos = pos; local pred = v.Prediction or 0
+        if pred > 0 then
+            local vel = Vector3.zero
+            pcall(function() vel = tgtRoot.AssemblyLinearVelocity end)
+            if vel.Magnitude > 0.5 then
+                aimPos = pos + vel.Unit * math.min(vel.Magnitude, pred * 12) * (pred / 10)
+            elseif tgtHum and tgtHum.MoveDirection.Magnitude > 0 then
+                aimPos = pos + tgtHum.MoveDirection.Unit * pred
+            end
+        end
+        local gm = GH_Aimbot.GlobalMode
+        local flatAim = Vector3.new(aimPos.X, myRoot.Position.Y, aimPos.Z)
+        local cf = CFrame.lookAt(myRoot.Position, flatAim)
+        local function applyLock()
+            if mode == "Chance" then
+                myRoot.CFrame = cf
+            elseif (pos - myRoot.Position).Magnitude < 6 then
+                myRoot.CFrame = cf
+            else
+                myRoot.CFrame = myRoot.CFrame:Lerp(cf, 0.55)
+            end
+        end
+        if gm == "Char + Cam Lock" then
+            applyLock()
+            local cam = Workspace.CurrentCamera
+            if cam then
+                local camPos = cam.CFrame.Position
+                local lookTarget = Vector3.new(aimPos.X, aimPos.Y, aimPos.Z)
+                local desired = CFrame.lookAt(camPos, lookTarget)
+                local charFwd = myRoot.CFrame.LookVector
+                local mixedLook = (desired.LookVector * 0.55 + Vector3.new(charFwd.X, desired.LookVector.Y, charFwd.Z).Unit * 0.45)
+                if mixedLook.Magnitude > 0.01 then
+                    desired = CFrame.lookAt(camPos, camPos + mixedLook.Unit)
+                end
+                cam.CFrame = cam.CFrame:Lerp(desired, 0.28)
+            end
+        else
+            applyLock()
+        end
+    end)
+end
+function GH_Aimbot_Stop()
+    GH_Aimbot.ActiveLock.IsActive = false
+    if GH_Aimbot._renderConn then pcall(function() GH_Aimbot._renderConn:Disconnect() end); GH_Aimbot._renderConn = nil end
+    local char = LocalPlayer.Character; local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum then pcall(function() hum.AutoRotate = true; hum.WalkSpeed = 16 end) end
+    GH_Aimbot._built = false
+end
+
+local aimSec = tabAimbot:Section({ Title = "Aimbot", Opened = true })
+aimSec:Toggle({
+    Title = "Enable Auto Aim",
+    Default = false,
+    Callback = function(v)
+        if KillerState.isKiller then
+            AimbotSettings.GlobalAimbotEnabled = false
+            pcall(GH_Aimbot_Stop)
+            return
+        end
+        AimbotSettings.GlobalAimbotEnabled = v
+        if v then GH_Aimbot_Start() else GH_Aimbot_Stop() end
+        GH_Aimbot_ApplySelection()
+    end
+})
+aimSec:Dropdown({
+    Title = "Aim Mode",
+    Values = { "Character Lock", "Char + Cam Lock" },
+    Value = "Character Lock",
+    Callback = function(v)
+        local c = type(v) == "table" and v[1] or v
+        if c then AimbotSettings.GlobalAimbotMode = c; GH_Aimbot.GlobalMode = c end
+    end
+})
+aimSec:Dropdown({
+    Title = "Select Aimbots",
+    Values = { "Guest1337", "Shedlekey", "TwoTime", "Chance", "Pizza", "JaneDoe" },
+    Value = {},
+    Multi = true,
+    Callback = function(v)
+        local sel = {}
+        if type(v) == "table" then
+            for _, o in ipairs(v) do if type(o) == "string" then sel[#sel+1] = o end end
+        elseif type(v) == "string" then
+            sel[1] = v
+        end
+        GH_Aimbot.Selected = sel
+        GH_Aimbot_ApplySelection()
+        if AimbotSettings.GlobalAimbotEnabled then
+            if #sel > 0 then pcall(GH_Aimbot_Start) else pcall(GH_Aimbot_Stop) end
+        end
+    end
+})
+local function addAimMode(killerName, defLock, defPred, hasDistance, defDist)
+    aimSec:Slider({
+        Title = killerName .. " Lock Duration",
+        Step = 0.1,
+        Value = { Min = 0.1, Max = 5, Default = defLock },
+        Callback = function(v)
+            AimbotSettings["AimbotGH_LockDuration_"..killerName] = v
+            GH_Aimbot.AimbotValues[killerName].LockDuration = v
+        end
+    })
+    aimSec:Slider({
+        Title = killerName .. " Prediction",
+        Step = 0.5,
+        Value = { Min = 0, Max = 10, Default = defPred },
+        Callback = function(v)
+            AimbotSettings["AimbotGH_Prediction_"..killerName] = v
+            GH_Aimbot.AimbotValues[killerName].Prediction = v
+        end
+    })
+    if hasDistance then
+        aimSec:Slider({
+            Title = killerName .. " Distance",
+            Step = 1,
+            Value = { Min = 10, Max = 200, Default = defDist },
+            Callback = function(v) GH_Aimbot.AimbotValues[killerName].Distance = v end
+        })
+    end
+end
+addAimMode("Guest1337", 1.3, 0, false, 50)
+addAimMode("Shedlekey", 1.2, 0, true, 29)
+addAimMode("TwoTime",   0.9, 0, true, 29)
+addAimMode("Chance",    1.5, 3, false, 50)
+addAimMode("Pizza",     1.2, 0, true, 50)
+addAimMode("JaneDoe",   1.1, 0, false, 50)
+aimSec:Toggle({
+    Title = "Chance Freeze Char",
+    Default = false,
+    Callback = function(v)
+        AimbotSettings.AimbotGH_Chance_FreezeChar = v
+        GH_Aimbot.AimbotValues.Chance.FreezeChar = v
+    end
+})
+
+-- Silent Aim
+local Silent = {
+    crystal = false, crystalPred = 2.5, crystalY = 1.5,
+    dusk = false, duskPred = 0.5, hooked = false,
+}
+local function Silent_GetNearestKillerModel(maxDist)
+    maxDist = maxDist or math.huge
+    local my = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    if not my then return nil end
+    local best, bestD = nil, maxDist
+    local pf = Workspace:FindFirstChild("Players")
+    local kf = pf and pf:FindFirstChild("Killers")
+    if not kf then return nil end
+    for _, m in ipairs(kf:GetChildren()) do
+        if m:IsA("Model") and m ~= LocalPlayer.Character then
+            local hrp = m:FindFirstChild("HumanoidRootPart")
+            local hum = m:FindFirstChildOfClass("Humanoid")
+            if hrp and hum and hum.Health > 0 then
+                local d = (hrp.Position - my.Position).Magnitude
+                if d < bestD then bestD, best = d, m end
+            end
+        end
+    end
+    return best
+end
+local function Silent_aimCamCF()
+    local killer = Silent_GetNearestKillerModel(math.huge)
+    local my = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    local cam = Workspace.CurrentCamera
+    if not (killer and my and cam) then return nil end
+    local hrp = killer:FindFirstChild("HumanoidRootPart")
+    local hum = killer:FindFirstChildOfClass("Humanoid")
+    if not hrp then return nil end
+    local pos = hrp.Position
+    pcall(function()
+        local vel = hrp.AssemblyLinearVelocity
+        if vel.Magnitude > 0.5 then
+            pos = pos + vel.Unit * math.min(vel.Magnitude, Silent.crystalPred * 8) * (Silent.crystalPred / 10)
+        elseif hum and hum.MoveDirection.Magnitude > 0.1 then
+            pos = pos + hum.MoveDirection * Silent.crystalPred
+        end
+    end)
+    local dir = (pos - my.Position) + Vector3.new(0, Silent.crystalY, 0)
+    if dir.Magnitude < 0.01 then return nil end
+    return CFrame.new(cam.CFrame.Position) * CFrame.lookAt(Vector3.zero, dir.Unit).Rotation
+end
+local function Silent_aimMousePos()
+    local killer = Silent_GetNearestKillerModel(math.huge)
+    if not killer then return nil end
+    local hrp = killer:FindFirstChild("HumanoidRootPart")
+    local hum = killer:FindFirstChildOfClass("Humanoid")
+    if not hrp then return nil end
+    local pos = hrp.Position
+    pcall(function()
+        local vel = hrp.AssemblyLinearVelocity
+        if vel.Magnitude > 0.5 then
+            pos = pos + vel.Unit * math.min(vel.Magnitude, Silent.duskPred * 8) * (Silent.duskPred / 10)
+        elseif hum and hum.MoveDirection.Magnitude > 0.05 then
+            pos = pos + hum.MoveDirection * Silent.duskPred
+        end
+    end)
+    return pos
+end
+local function Silent_getRF()
+    local candidates = {}
+    local function consider(obj)
+        if obj and obj:IsA("RemoteFunction") then candidates[#candidates + 1] = obj end
+    end
+    pcall(function()
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        local net = mods and mods:FindFirstChild("Network")
+        local net2 = net and net:FindFirstChild("Network")
+        if net2 then
+            for _, d in ipairs(net2:GetDescendants()) do consider(d) end
+            for _, c in ipairs(net2:GetChildren()) do consider(c) end
+        end
+        if net then for _, d in ipairs(net:GetDescendants()) do consider(d) end end
+    end)
+    for _, rf in ipairs(candidates) do
+        local ok, inv = pcall(function() return rf.OnClientInvoke end)
+        if ok and type(inv) == "function" then return rf end
+    end
+    return candidates[1]
+end
+local function Silent_install()
+    if Silent.hooked then return true end
+    local rf = Silent_getRF()
+    if not rf then
+        task.spawn(function()
+            for _ = 1, 25 do
+                task.wait(0.4)
+                rf = Silent_getRF()
+                if rf then break end
+            end
+            if rf and not Silent.hooked then Silent_install() end
+        end)
+        return false
+    end
+    local ok = false
+    if typeof(getcallbackvalue) == "function" and typeof(hookfunction) == "function" then
+        ok = pcall(function()
+            local old = getcallbackvalue(rf, "OnClientInvoke")
+            if type(old) ~= "function" then error("no invoke") end
+            hookfunction(old, function(...)
+                local name = ({...})[1]
+                if name == "GetCameraCF" and Silent.crystal and not KillerState.isKiller then
+                    local cf = Silent_aimCamCF()
+                    if cf then return cf end
+                end
+                if name == "GetMousePosition" and Silent.dusk and not KillerState.isKiller then
+                    local p = Silent_aimMousePos()
+                    if p then return p end
+                end
+                return old(...)
+            end)
+        end)
+    end
+    if not ok then
+        ok = pcall(function()
+            local old = rf.OnClientInvoke
+            rf.OnClientInvoke = function(name, ...)
+                if name == "GetCameraCF" and Silent.crystal and not KillerState.isKiller then
+                    local cf = Silent_aimCamCF()
+                    if cf then return cf end
+                end
+                if name == "GetMousePosition" and Silent.dusk and not KillerState.isKiller then
+                    local p = Silent_aimMousePos()
+                    if p then return p end
+                end
+                if type(old) == "function" then return old(name, ...) end
+            end
+        end)
+    end
+    Silent.hooked = ok
+    return ok
+end
+task.defer(Silent_install)
+
+local silentSec = tabAimbot:Section({ Title = "Silent Aim", Opened = true })
+silentSec:Toggle({
+    Title = "Crystal Silent Aim",
+    Default = false,
+    Callback = function(v)
+        if KillerState.isKiller then Silent.crystal = false; return end
+        Silent.crystal = v and true or false
+        if v then pcall(Silent_install) end
+    end
+})
+silentSec:Slider({
+    Title = "Crystal Prediction",
+    Step = 0.1,
+    Value = { Min = 0, Max = 10, Default = 2.5 },
+    Callback = function(v) Silent.crystalPred = tonumber(v) or 2.5 end
+})
+silentSec:Slider({
+    Title = "Crystal Y Offset",
+    Step = 0.1,
+    Value = { Min = 0, Max = 5, Default = 1.5 },
+    Callback = function(v) Silent.crystalY = tonumber(v) or 1.5 end
+})
+silentSec:Toggle({
+    Title = "Dusekkar Silent Aim",
+    Default = false,
+    Callback = function(v)
+        if KillerState.isKiller then Silent.dusk = false; return end
+        Silent.dusk = v and true or false
+        if v then pcall(Silent_install) end
+    end
+})
+silentSec:Slider({
+    Title = "Dusekkar Prediction",
+    Step = 0.05,
+    Value = { Min = 0, Max = 5, Default = 0.5 },
+    Callback = function(v) Silent.duskPred = tonumber(v) or 0.5 end
+})
+
 end -- tabAimbot
+
 
 -- ============================================================
 -- ESP TAB
@@ -4403,7 +4889,7 @@ tabDusekkar:Section({ Title = "System" }):Button({
 -- ============================================================
 
 do -- tabGuestCore
-local tabGuestCore = win:Tab({ Title = "Guest Block", Icon = "shield" })
+local tabGuestCore = win:Tab({ Title = "Auto Block", Icon = "shield" })
 
 local guestCfg = {
     autoBlockOn = false, blockDelay = 0, detectionRange = 20,
@@ -5900,273 +6386,173 @@ function setupHitboxBlock()
 end
 
 -- GUEST CORE UI
-local secCore = tabGuestCore:Section({ Title = "Core Block", Opened = true })
 
-secCore:Toggle({ Title="Auto Block", Type="Checkbox", Flag="guestAutoBlockOn", Default=guestCfg.autoBlockOn,
-    Callback=function(v)
-        guestCfg.autoBlockOn=v
-        _G.AutoBlockEnabled = v or guestCfg.soundBlockEnabled or guestCfg.animEnabled
-        print("[Doey hub] AutoBlockEnabled =", _G.AutoBlockEnabled)
-    end })
+local secCore = tabGuestCore:Section({ Title = "Mode Select", Opened = true })
 
-secCore:Slider({ Title="Block Delay", Flag="guestBlockDelay", Step=0.05, Value={Min=0,Max=2,Default=guestCfg.blockDelay},
-    Callback=function(v) guestCfg.blockDelay=v end })
+-- Exclusive mode: Ids (anim+sound IDs) XOR Names
+local function applyABMode(mode)
+    mode = mode or "Ids"
+    _G.AutoBlockMode = mode
+    if mode == "Ids" then
+        guestCfg.animEnabled = true
+        guestCfg.soundBlockEnabled = true
+        -- name path still works via mode flag
+        pcall(function() if type(setupAnimBlock) == "function" then setupAnimBlock() end end)
+        pcall(function() if type(g_setupSoundHooks) == "function" then g_setupSoundHooks() end end)
+    else
+        -- Names mode: keep detection on via enhanced AB; legacy anim/sound optional off
+        guestCfg.animEnabled = false
+        guestCfg.soundBlockEnabled = false
+    end
+    _G.AutoBlockEnabled = guestCfg.autoBlockOn == true
+    print("[Doey hub] Auto Block Mode =", mode, "Enabled =", _G.AutoBlockEnabled)
+end
 
+secCore:Toggle({
+    Title = "Enable Auto Block",
+    Type = "Checkbox",
+    Flag = "guestAutoBlockOn",
+    Default = guestCfg.autoBlockOn,
+    Callback = function(v)
+        guestCfg.autoBlockOn = v
+        _G.AutoBlockEnabled = v
+        if v then applyABMode(_G.AutoBlockMode or "Ids") end
+    end
+})
 
 secCore:Dropdown({
-    Title = "Auto Block Mode",
+    Title = "Detection Mode (one only)",
     Flag = "guestAutoBlockMode",
     Values = { "Ids", "Names" },
     Value = _G.AutoBlockMode or "Ids",
     Callback = function(v)
-        pcall(function()
-            local mode = type(v) == "table" and v[1] or v
-            if mode then _G.AutoBlockMode = mode end
-            print("[Doey hub] Auto Block Mode = " .. tostring(_G.AutoBlockMode))
-        end)
+        local mode = type(v) == "table" and v[1] or v
+        if mode == "Ids" or mode == "Names" then
+            applyABMode(mode)
+        end
     end
 })
 
-secCore:Slider({ Title="Auto Block Radius", Flag="guestDetectionRange", Step=1, Value={Min=1,Max=50,Default=guestCfg.detectionRange},
-    Callback=function(v) guestCfg.detectionRange=v end })
-
-secCore:Toggle({ Title="Verify Facing Check", Type="Checkbox", Flag="guestVerifyFacingCheck", Default=guestCfg.verifyFacingCheck,
-    Callback=function(v) guestCfg.verifyFacingCheck=v end })
-
-secCore:Slider({ Title="Vision Range", Flag="guestVisionRange", Step=0.5, Value={Min=1,Max=20,Default=guestCfg.visionRange},
-    Callback=function(v) guestCfg.visionRange=v end })
-
-secCore:Slider({ Title="Vision Angle", Flag="guestVisionAngle", Step=1, Value={Min=1,Max=200,Default=guestCfg.visionAngle},
-    Callback=function(v) guestCfg.visionAngle=v end })
-
-secCore:Toggle({ Title="Show Vision Cone", Type="Checkbox", Flag="guestShowVisionCone", Default=guestCfg.showVisionCone,
-    Callback=function(v) 
-        guestCfg.showVisionCone=v
-        if not v then 
-            g_cleanupVision() 
-        else
-            task.wait(0.1)
-            pcall(g_updateVision)
-        end
-    end })
-
-secCore:Toggle({ Title="No HDT Cooldown", Type="Checkbox", Flag="guestNoHDTCooldown", Default=guestCfg.noHDTCooldown,
-    Callback=function(v) guestCfg.noHDTCooldown=v end })
-
-secCore:Toggle({ Title="Block Cooldown Checker", Type="Checkbox", Flag="guestHdtCooldownChecker", Default=guestCfg.hdtCooldownChecker,
-    Callback=function(v) guestCfg.hdtCooldownChecker=v; if not v and g.hdtCooldownGui then g.hdtCooldownGui:Destroy(); g.hdtCooldownGui=nil; g.hdtCooldownLabel=nil end end })
-
-secCore:Slider({ Title="Block Cooldown (s)", Flag="guestBlockCooldown", Step=0.05, Value={Min=0.05,Max=2,Default=guestCfg.blockCooldown},
-    Callback=function(v) guestCfg.blockCooldown=v end })
-
-secCore:Slider({ Title="Auto Punch Delay (s)", Flag="guestAutoPunchDelay", Step=0.05, Value={Min=0,Max=2,Default=guestCfg.autoPunchDelay},
-    Callback=function(v) guestCfg.autoPunchDelay=v end })
-
-secCore:Toggle({ Title="Auto Punch", Type="Checkbox", Flag="guestAutoPunchOn", Default=guestCfg.autoPunchOn,
-    Callback=function(v) guestCfg.autoPunchOn=v end })
-
-secCore:Toggle({ Title="Aim Punch", Type="Checkbox", Flag="guestAimPunchActive", Default=guestCfg.aimPunchActive,
-    Callback=function(v) guestCfg.aimPunchActive=v; if v and lp.Character then g_setupChar(lp.Character) end end })
-
-secCore:Slider({ Title="Punch Prediction", Flag="guestPunchPrediction", Step=0.1, Value={Min=0,Max=10,Default=guestCfg.punchPrediction},
-    Callback=function(v) guestCfg.punchPrediction=v end })
-
-secCore:Input({ Title="Custom Punch Sound ID", Flag="guestCustomPunchSoundId", Placeholder=tostring(guestCfg.customPunchSoundId),
-    Callback=function(v) local n=tonumber(v); guestCfg.customPunchSoundId=n or 0 end })
-
-secCore:Slider({ Title="Aim Lock Duration (s)", Flag="guestAimPunchDuration", Step=0.05, Value={Min=0.1,Max=2,Default=guestCfg.aimPunchDuration},
-    Callback=function(v) guestCfg.aimPunchDuration=v end })
-
--- ============================================================
--- AUTO BLOCK FEATURES (Animation & Hitbox)
--- ============================================================
-
--- Add hitbox and animation auto-block toggles to main guestCfg
-if not guestCfg.hitboxEnabled then guestCfg.hitboxEnabled = false end
-if not guestCfg.animEnabled then guestCfg.animEnabled = false end
-if not guestCfg.hitboxSize then guestCfg.hitboxSize = Vector3.new(4.50, 6.00, 7.50) end
-if not guestCfg.hitboxMargin then guestCfg.hitboxMargin = 0.05 end
-if not guestCfg.doubleBlock then guestCfg.doubleBlock = true end
-if not guestCfg.blockType then guestCfg.blockType = "Block" end
-
--- FIXED: Sound Block toggle now properly sets the flag and hooks sounds
-secCore:Toggle({ 
-    Title="Sound Block", 
-    Type="Checkbox", 
-    Flag="guestSoundBlockEnabled", 
-    Default=false,
-    Callback=function(v) 
-        guestCfg.soundBlockEnabled = v
-        guestCfg.autoBlockOn = v
-        
-        if v then
-            print("[Guest Block] 🔊 Sound Block ENABLED - Listening for attack sounds...")
-            
-            -- Force re-hook all existing sounds
-            pcall(function()
-                local kf = getTeamFolder("Killers")
-                if kf then
-                    for _, killer in pairs(kf:GetChildren()) do
-                        for _, d in pairs(killer:GetDescendants()) do
-                            if d:IsA("Sound") then
-                                -- Clear any existing hooks for this sound
-                                if g.soundHooks[d] then
-                                    for _, conn in ipairs(g.soundHooks[d]) do
-                                        if type(conn) ~= "string" and conn and conn.Disconnect then
-                                            pcall(function() conn:Disconnect() end)
-                                        end
-                                    end
-                                    g.soundHooks[d] = nil
-                                    g.soundBlockedUntil[d] = nil
-                                end
-                                pcall(g_hookSound, d)
-                            end
-                        end
-                    end
-                end
-                print("[Guest Block] ✅ Sound hooks refreshed")
-            end)
-        else
-            print("[Guest Block] 🔇 Sound Block DISABLED")
-            -- Clean up sound hooks
-            pcall(function()
-                for sound in pairs(g.soundHooks) do
-                    pcall(function()
-                        if g.soundHooks[sound] then
-                            for _, conn in ipairs(g.soundHooks[sound]) do
-                                if type(conn) ~= "string" and conn and conn.Disconnect then
-                                    pcall(function() conn:Disconnect() end)
-                                end
-                            end
-                        end
-                    end)
-                    g.soundHooks[sound] = nil
-                    g.soundBlockedUntil[sound] = nil
-                end
-            end)
-        end
-    end 
+secCore:Paragraph({
+    Title = "Mode Info",
+    Content = "Ids = animation + sound asset IDs (both on). Names = ability/anim name match only. Only one mode active."
 })
 
--- Test button to debug sound detection
-secCore:Button({ 
-    Title = "🔊 Test Sound Detection", 
-    Callback = function()
-        print("[Sound Block] 🔍 Scanning for sounds...")
-        local count = 0
-        local hooked = 0
-        local kf = getTeamFolder("Killers")
-        if kf then
-            for _, killer in pairs(kf:GetChildren()) do
-                for _, d in pairs(killer:GetDescendants()) do
-                    if d:IsA("Sound") then
-                        count = count + 1
-                        local id = g_extractId(d)
-                        local isTriggered = id and g_triggerSounds[id]
-                        print("  Sound:", d.Name, "ID:", id or "unknown", 
-                              "Triggered:", isTriggered and "✅ YES" or "❌ NO",
-                              "Hooked:", g.soundHooks[d] and "✅" or "❌")
-                        if g.soundHooks[d] then hooked = hooked + 1 end
-                    end
-                end
-            end
-        end
-        print("[Sound Block] Found " .. count .. " sounds, " .. hooked .. " hooked")
-        ui:Notify({
-            Title = "Sound Scan Complete",
-            Content = "Found " .. count .. " sounds, " .. hooked .. " hooked",
-            Duration = 3
-        })
-    end 
-})
-
-secCore:Toggle({ 
-    Title = "Enable Hitbox Auto-Block", 
+local secFacing = tabGuestCore:Section({ Title = "Facing Check", Opened = true })
+secFacing:Toggle({
+    Title = "Verify Facing Check",
     Type = "Checkbox",
-    Flag = "guestHitboxEnabled", 
-    Default = false,
-    Callback = function(on)
-        guestCfg.hitboxEnabled = on
-        if on then 
-            setupHitboxBlock()
-        else
-            if hitboxConn then hitboxConn:Disconnect(); hitboxConn = nil end
-            if hitboxHeartbeat then hitboxHeartbeat:Disconnect(); hitboxHeartbeat = nil end
-        end
-    end
+    Flag = "guestVerifyFacingCheck",
+    Default = guestCfg.verifyFacingCheck,
+    Callback = function(v) guestCfg.verifyFacingCheck = v end
 })
-
-secCore:Toggle({ 
-    Title = "Enable Animation Auto-Block", 
+secFacing:Slider({
+    Title = "Vision Range",
+    Flag = "guestVisionRange",
+    Step = 0.5,
+    Value = { Min = 1, Max = 20, Default = guestCfg.visionRange },
+    Callback = function(v) guestCfg.visionRange = v end
+})
+secFacing:Slider({
+    Title = "Vision Angle",
+    Flag = "guestVisionAngle",
+    Step = 1,
+    Value = { Min = 1, Max = 200, Default = guestCfg.visionAngle },
+    Callback = function(v) guestCfg.visionAngle = v end
+})
+secFacing:Toggle({
+    Title = "Show Vision Cone",
     Type = "Checkbox",
-    Flag = "guestAnimEnabled", 
-    Default = false,
-    Callback = function(on)
-        guestCfg.animEnabled = on; _G.AutoBlockEnabled = guestCfg.autoBlockOn or guestCfg.soundBlockEnabled or on
-        if on then 
-            setupAnimBlock()
-        else
-            if animBlockConn then animBlockConn:Disconnect(); animBlockConn = nil end
-        end
+    Flag = "guestShowVisionCone",
+    Default = guestCfg.showVisionCone,
+    Callback = function(v)
+        guestCfg.showVisionCone = v
+        if not v then g_cleanupVision() end
     end
 })
 
-secCore:Slider({ 
-    Title = "Hitbox Size X", 
-    Flag = "guestHitboxX", 
-    Step = 0.25,
-    Value = { Min = 1, Max = 20, Default = guestCfg.hitboxSize.X },
-    Callback = function(v) 
-        guestCfg.hitboxSize = Vector3.new(v, guestCfg.hitboxSize.Y, guestCfg.hitboxSize.Z) 
-    end
+local secTune = tabGuestCore:Section({ Title = "Block Tuning", Opened = true })
+secTune:Slider({
+    Title = "Block Delay",
+    Flag = "guestBlockDelay",
+    Step = 0.05,
+    Value = { Min = 0, Max = 2, Default = guestCfg.blockDelay },
+    Callback = function(v) guestCfg.blockDelay = v end
 })
-
-secCore:Slider({ 
-    Title = "Hitbox Size Y", 
-    Flag = "guestHitboxY", 
-    Step = 0.25,
-    Value = { Min = 1, Max = 20, Default = guestCfg.hitboxSize.Y },
-    Callback = function(v) 
-        guestCfg.hitboxSize = Vector3.new(guestCfg.hitboxSize.X, v, guestCfg.hitboxSize.Z) 
-    end
+secTune:Slider({
+    Title = "Auto Block Radius",
+    Flag = "guestDetectionRange",
+    Step = 1,
+    Value = { Min = 1, Max = 50, Default = guestCfg.detectionRange },
+    Callback = function(v) guestCfg.detectionRange = v end
 })
-
-secCore:Slider({ 
-    Title = "Hitbox Size Z", 
-    Flag = "guestHitboxZ", 
-    Step = 0.25,
-    Value = { Min = 1, Max = 20, Default = guestCfg.hitboxSize.Z },
-    Callback = function(v) 
-        guestCfg.hitboxSize = Vector3.new(guestCfg.hitboxSize.X, guestCfg.hitboxSize.Y, v) 
-    end
+secTune:Slider({
+    Title = "Block Cooldown",
+    Flag = "guestBlockCooldown",
+    Step = 0.05,
+    Value = { Min = 0, Max = 2, Default = guestCfg.blockCooldown },
+    Callback = function(v) guestCfg.blockCooldown = v end
 })
-
-secCore:Dropdown({ 
-    Title = "Auto Block Type", 
+secTune:Dropdown({
+    Title = "Block Type",
     Flag = "guestAutoBlockType",
-    Values = {"Block", "Charge", "Clone"},
-    Value = guestCfg.blockType,
-    Callback = function(v) guestCfg.blockType = v end
+    Values = { "Block", "Clone" },
+    Value = guestCfg.blockType or "Block",
+    Callback = function(v)
+        local x = type(v) == "table" and v[1] or v
+        if x then guestCfg.blockType = x; _G.BlockMode = (x == "Clone") and "007n7" or "Guest 1337" end
+    end
 })
-
-secCore:Toggle({ 
-    Title = "Double Block (Block + Punch)", 
+secTune:Toggle({
+    Title = "Double Block (Block + Punch)",
     Type = "Checkbox",
-    Flag = "guestAutoDouble", 
+    Flag = "guestAutoDouble",
     Default = guestCfg.doubleBlock,
     Callback = function(on) guestCfg.doubleBlock = on end
 })
 
-secCore:Button({ 
-    Title = "Refresh Auto-Block Connections", 
+local secHit = tabGuestCore:Section({ Title = "Hitbox Box", Opened = true })
+if not guestCfg.hitboxEnabled then guestCfg.hitboxEnabled = false end
+if not guestCfg.hitboxSize then guestCfg.hitboxSize = Vector3.new(4.50, 6.00, 7.50) end
+if not guestCfg.hitboxMargin then guestCfg.hitboxMargin = 0.05 end
+secHit:Toggle({
+    Title = "Hitbox Block",
+    Type = "Checkbox",
+    Flag = "guestHitboxEnabled",
+    Default = guestCfg.hitboxEnabled,
+    Callback = function(on)
+        guestCfg.hitboxEnabled = on
+        if on and type(setupHitboxBlock) == "function" then setupHitboxBlock() end
+    end
+})
+secHit:Slider({
+    Title = "Length (Z)",
+    Flag = "guestHitboxZ",
+    Step = 0.1,
+    Value = { Min = 1, Max = 20, Default = guestCfg.hitboxSize.Z },
+    Callback = function(v) guestCfg.hitboxSize = Vector3.new(guestCfg.hitboxSize.X, guestCfg.hitboxSize.Y, v) end
+})
+secHit:Slider({
+    Title = "Width (X)",
+    Flag = "guestHitboxX",
+    Step = 0.1,
+    Value = { Min = 1, Max = 20, Default = guestCfg.hitboxSize.X },
+    Callback = function(v) guestCfg.hitboxSize = Vector3.new(v, guestCfg.hitboxSize.Y, guestCfg.hitboxSize.Z) end
+})
+secHit:Slider({
+    Title = "Height (Y)",
+    Flag = "guestHitboxY",
+    Step = 0.1,
+    Value = { Min = 1, Max = 20, Default = guestCfg.hitboxSize.Y },
+    Callback = function(v) guestCfg.hitboxSize = Vector3.new(guestCfg.hitboxSize.X, v, guestCfg.hitboxSize.Z) end
+})
+
+secTune:Button({
+    Title = "Refresh Auto-Block Connections",
     Callback = function()
-        if guestCfg.hitboxEnabled then
-            setupHitboxBlock()
-        end
-        if guestCfg.animEnabled then
-            setupAnimBlock()
-        end
-        ui:Notify({ Title = "Refreshed", Content = "Auto-block connections rebuilt", Duration = 2 })
+        if guestCfg.hitboxEnabled and type(setupHitboxBlock) == "function" then setupHitboxBlock() end
+        if (_G.AutoBlockMode or "Ids") == "Ids" and type(setupAnimBlock) == "function" then setupAnimBlock() end
+        pcall(function() ui:Notify({ Title = "Refreshed", Content = "Auto-block connections rebuilt", Duration = 2 }) end)
     end
 })
 
