@@ -132,50 +132,227 @@ local function ParseColor(c, r, g, b)
 end
 
 -- ============================================================
---  AUTO BLOCK v4 — game-wide NAME filter
---  Watches Animations, Sounds, SFX, effects, Value objects, attributes
---  Wired to NS box: red = not in box, green = in box, block ONLY in box
+--  AUTO BLOCK — name-filtered detection (bugfixed)
+--  Wired to NS box: red = not in, green = in, block ONLY when in box
 -- ============================================================
 
 local LP = LocalPlayer
 local _ShuttingDown = false
 
-local function shuttingDown() return _ShuttingDown == true end
-local function isKiller()
+local function IsPlayerKiller()
     return KillerState and KillerState.isKiller == true
 end
 
-_G.BlockNames = _G.BlockNames or {
-    "Slash", "Tag", "Stab", "Carving Slash", "Eviscerate", "Lacerate",
+_G.BlockAbilityNames = {
+    "PERFORATING", "LACERATE", "EVISCERATE", "CARVING SLASH",
+    "STAB", "TAG", "SLASH", "ENRAGED SLASH",
 }
-_G.BlockAbilityNames = _G.BlockNames
 
-local RANGE = 28
-_G.VortexBlockRange = _G.VortexBlockRange or RANGE
-
---── Name matching ───────────────────────────────────────────────────
-local function norm(s)
-    s = tostring(s):gsub("(%l)(%u)", "%1 %2")
-    s = s:lower():gsub("[^%w]+", " ")
-    s = s:gsub("^%s+", ""):gsub("%s+$", "")
-    return " " .. s .. " "
+-- Normalize for matching: collapse separators, lower, pad for word boundaries
+local function normalizeName(s)
+    if type(s) ~= "string" then return "" end
+    s = s:gsub("(%l)(%u)", "%1 %2")
+    s = s:gsub("(%u+)(%u%l)", "%1 %2")
+    s = s:lower()
+    s = s:gsub("[^%w]+", " ")
+    s = s:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    return s
 end
 
-local function nameMatches(raw)
+-- Prebuild padded patterns for word-boundary-ish matching (avoids TAG in STAGE etc.)
+local BLOCK_NAME_PATTERNS = {}
+do
+    local seen = {}
+    for _, n in ipairs(_G.BlockAbilityNames) do
+        local nn = normalizeName(n)
+        if nn ~= "" and not seen[nn] then
+            seen[nn] = true
+            table.insert(BLOCK_NAME_PATTERNS, " " .. nn .. " ")
+        end
+    end
+end
+
+local function nameMatchesBlock(raw)
     if type(raw) ~= "string" or raw == "" then return false end
-    local l = norm(raw)
-    for _, n in ipairs(_G.BlockNames) do
-        if string.find(l, norm(n), 1, true) then return true end
+    local l = " " .. normalizeName(raw) .. " "
+    for _, pat in ipairs(BLOCK_NAME_PATTERNS) do
+        if string.find(l, pat, 1, true) then return true end
     end
     return false
 end
 
-local function idOf(v) return tostring(v or ""):match("%d%d%d%d%d+") end
+-- Always store / lookup IDs as STRING keys
+local function idKey(v)
+    if v == nil then return nil end
+    local s = tostring(v):match("%d+")
+    return s
+end
 
--- IDs learned from instances whose NAME matched
-local animIds, soundIds = {}, {}
+local BLOCK_ANIM_IDS = {}   -- string keys
+local BLOCK_SOUND_IDS = {}  -- string keys
+local BLOCK_SOUND_FIELDS = {"Sounds","Sound","SFX","Sfx","SoundEffects","SoundIds"}
 
---── NS Hitbox tables ────────────────────────────────────────────────
+local function extractIds(v, out)
+    out = out or {}
+    local function walk(x, depth)
+        depth = depth or 0
+        if depth > 8 or x == nil then return end
+        local t = type(x)
+        if t == "number" then
+            local k = idKey(x); if k then out[k] = true end
+        elseif t == "string" then
+            local k = idKey(x); if k then out[k] = true end
+        elseif t == "table" then
+            -- AnimationId / SoundId fields
+            if x.AnimationId ~= nil then local k = idKey(x.AnimationId); if k then out[k] = true end end
+            if x.SoundId ~= nil then local k = idKey(x.SoundId); if k then out[k] = true end end
+            if x.Id ~= nil then local k = idKey(x.Id); if k then out[k] = true end end
+            for _, child in pairs(x) do walk(child, depth + 1) end
+        elseif typeof(x) == "Instance" then
+            if x:IsA("Animation") then
+                local k = idKey(x.AnimationId); if k then out[k] = true end
+            elseif x:IsA("Sound") then
+                local k = idKey(x.SoundId); if k then out[k] = true end
+            end
+        end
+    end
+    walk(v, 0)
+    return out
+end
+
+local function collectNamedAssets(container, out)
+    if type(container) ~= "table" then return end
+    -- support both map style { Slash = ... } and array style { {Name="Slash", ...}, id, ... }
+    for key, value in pairs(container) do
+        if type(key) == "string" and nameMatchesBlock(key) then
+            extractIds(value, out)
+        elseif type(value) == "table" then
+            local entryName = value.Name or value.AnimationName or value.AbilityName or value.SoundName
+            if type(entryName) == "string" and nameMatchesBlock(entryName) then
+                extractIds(value, out)
+            elseif type(key) == "number" then
+                -- array of raw ids
+                extractIds(value, out)
+            end
+        elseif type(key) == "number" then
+            extractIds(value, out)
+        end
+    end
+end
+
+local function collectBlockAssets(cfg)
+    if type(cfg) ~= "table" then return end
+    if type(cfg.Animations) == "table" then
+        collectNamedAssets(cfg.Animations, BLOCK_ANIM_IDS)
+    end
+    for _, field in ipairs({"M1","M1s","BasicAttack","BasicAttacks","Melee"}) do
+        if cfg[field] ~= nil then extractIds(cfg[field], BLOCK_ANIM_IDS) end
+    end
+    for _, field in ipairs(BLOCK_SOUND_FIELDS) do
+        if type(cfg[field]) == "table" then
+            collectNamedAssets(cfg[field], BLOCK_SOUND_IDS)
+        end
+    end
+end
+
+local function loadModuleAssets(mod)
+    if not mod or not mod:IsA("ModuleScript") then return end
+    task.spawn(function()
+        local ok, data = pcall(require, mod)
+        if ok and type(data) == "table" then
+            collectBlockAssets(data)
+        end
+    end)
+end
+
+local function scanFolderDeep(folder)
+    if not folder then return end
+    -- Config/Behavior on the folder itself
+    for _, cfgName in ipairs({"Config", "Behavior", "Abilities", "Stats"}) do
+        local mod = folder:FindFirstChild(cfgName)
+        if mod then loadModuleAssets(mod) end
+    end
+    for _, child in ipairs(folder:GetChildren()) do
+        if child:IsA("Folder") or child:IsA("Model") then
+            scanFolderDeep(child)
+        elseif child:IsA("ModuleScript") then
+            local n = child.Name
+            if n == "Config" or n == "Behavior" or n == "Abilities" or n == "Stats" then
+                loadModuleAssets(child)
+            end
+        end
+    end
+end
+
+local function scanAllKillerAssets()
+    -- incremental: do NOT wipe existing IDs (streaming-safe)
+    local assets = ReplicatedStorage:FindFirstChild("Assets")
+    if not assets then return end
+    local killers = assets:FindFirstChild("Killers")
+    if killers then
+        -- flat modules directly under Killers
+        for _, child in ipairs(killers:GetChildren()) do
+            if child:IsA("ModuleScript") then
+                loadModuleAssets(child)
+            elseif child:IsA("Folder") or child:IsA("Model") then
+                scanFolderDeep(child)
+            end
+        end
+    end
+    local skins = assets:FindFirstChild("Skins")
+    local sk = skins and skins:FindFirstChild("Killers")
+    if sk then
+        for _, base in ipairs(sk:GetChildren()) do
+            if base:IsA("Folder") or base:IsA("Model") then
+                scanFolderDeep(base)
+            end
+        end
+    end
+    local ac, sc = 0, 0
+    for _ in pairs(BLOCK_ANIM_IDS) do ac = ac + 1 end
+    for _ in pairs(BLOCK_SOUND_IDS) do sc = sc + 1 end
+    print(string.format("[Doey Block] Assets: %d anims + %d sounds", ac, sc))
+end
+
+scanAllKillerAssets()
+-- periodic re-scan for streamed assets
+task.spawn(function()
+    while not _ShuttingDown do
+        task.wait(8)
+        if _G.AutoBlockEnabled then pcall(scanAllKillerAssets) end
+    end
+end)
+
+local ATTR_NAME_LIST = {
+    "AbilityName", "LastAbility", "CurrentAbility", "LastAbilityName",
+    "AbilityUsed", "Ability", "CurrentAttack", "AbilityLastUsed",
+}
+
+local function getBlockAbilityName(killer, preferAttr)
+    if not killer then return nil end
+    -- Prefer the attribute that just changed if provided
+    if preferAttr then
+        local ok, val = pcall(function() return killer:GetAttribute(preferAttr) end)
+        if ok and type(val) == "string" and val ~= "" then return val end
+    end
+    for _, attr in ipairs(ATTR_NAME_LIST) do
+        local ok, val = pcall(function() return killer:GetAttribute(attr) end)
+        if ok and type(val) == "string" and val ~= "" then return val end
+    end
+    return nil
+end
+
+local function blockDistanceOK(killer)
+    local char = LP and LP.Character
+    local my = char and char:FindFirstChild("HumanoidRootPart")
+    local kr = killer and killer:FindFirstChild("HumanoidRootPart")
+    if not my or not kr then return false end
+    return (kr.Position - my.Position).Magnitude < (_G.VortexBlockRange or 28)
+end
+
+-- ============================================================
+--  NS BOX (facing check) — red / green, block only when inside
+-- ============================================================
 local NS_KILLER_HITBOX = {
     ["CoolKid"]   = { dura = 0.05, life = 0.05, width = 5, length = 7, height = 6 },
     ["Slasher"]   = { dura = 0.35, life = 0.35 },
@@ -210,9 +387,8 @@ local function NS_spamBlock(duration)
     end)
 end
 
--- Box: red = not in, green = in; ONLY fire block when player is inside
 local function NS_makeHitboxAndCheck(killerModel)
-    if isKiller() then return end
+    if IsPlayerKiller() then return end
     if not killerModel or not killerModel.Parent then return end
     local killerRoot = killerModel:FindFirstChild("HumanoidRootPart") or killerModel:FindFirstChild("RootPart")
     if not killerRoot then return end
@@ -229,7 +405,7 @@ local function NS_makeHitboxAndCheck(killerModel)
         local startTime = tick()
         local blockedOnce = false
         while tick() - startTime < (hbCfg.dura or 0.26) do
-            if isKiller() or not killerModel.Parent then break end
+            if IsPlayerKiller() or not killerModel.Parent then break end
             local ckr = killerModel:FindFirstChild("HumanoidRootPart") or killerModel:FindFirstChild("RootPart")
             if not ckr then break end
 
@@ -287,219 +463,198 @@ local function NS_makeHitboxAndCheck(killerModel)
     end)
 end
 
--- createBlockBox wired to the box
+local lastBoxFire = setmetatable({}, { __mode = "k" })
 local function createBlockBox(killer)
     if not killer or not killer.Parent then return end
-    if isKiller() then return end
+    if IsPlayerKiller() then return end
     if not _G.AutoBlockEnabled then return end
+    local now = os.clock()
+    if now - (lastBoxFire[killer] or 0) < 0.12 then return end
+    lastBoxFire[killer] = now
     NS_makeHitboxAndCheck(killer)
 end
 
-local function makeBox(killer)
-    createBlockBox(killer)
-end
+-- ============================================================
+--  Per-killer hooks (with cleanup + late Animator)
+-- ============================================================
+local blockHookedKillers = setmetatable({}, { __mode = "k" }) -- auto GC dead models
+local killerConns = setmetatable({}, { __mode = "k" })
 
---── Killer lookup ───────────────────────────────────────────────────
-local function getKillersFolder()
-    local p = Workspace:FindFirstChild("Players")
-    return p and p:FindFirstChild("Killers")
-end
-
-local function killerOf(inst, kf)
-    kf = kf or getKillersFolder()
-    if not kf then return nil end
-    local cur = inst
-    while cur and cur ~= game do
-        if cur.Parent == kf and cur:IsA("Model") then return cur end
-        cur = cur.Parent
+local function disconnectKiller(killer)
+    local list = killerConns[killer]
+    if list then
+        for _, c in ipairs(list) do pcall(function() c:Disconnect() end) end
+        killerConns[killer] = nil
     end
-    return nil
+    blockHookedKillers[killer] = nil
 end
 
-local function distanceOK(killer)
-    local char = LP and LP.Character
-    local my = char and char:FindFirstChild("HumanoidRootPart")
-    local kr = killer and killer:FindFirstChild("HumanoidRootPart")
-    if not my or not kr then return false end
-    return (kr.Position - my.Position).Magnitude < (_G.VortexBlockRange or RANGE)
+local function addConn(killer, conn)
+    local list = killerConns[killer]
+    if not list then list = {}; killerConns[killer] = list end
+    list[#list + 1] = conn
 end
 
-local function posOf(inst)
-    local cur = inst
-    while cur and cur ~= Workspace and cur ~= game do
-        if cur:IsA("BasePart") then return cur.Position end
-        if cur:IsA("Attachment") then return cur.WorldPosition end
-        if cur:IsA("Model") then
-            local ok, cf = pcall(function() return cur:GetPivot() end)
-            if ok then return cf.Position end
+local function tryHookAnimator(killer, animator)
+    if not animator or not animator:IsA("Animator") then return end
+    -- tag so we don't double-hook the same animator
+    if animator:GetAttribute("DoeyAB_Hooked") then return end
+    animator:SetAttribute("DoeyAB_Hooked", true)
+    addConn(killer, animator.AnimationPlayed:Connect(function(track)
+        if not _G.AutoBlockEnabled or IsPlayerKiller() then return end
+        local anim = track and track.Animation
+        local id = idKey(anim and anim.AnimationId)
+        local matched = false
+        if id and BLOCK_ANIM_IDS[id] then
+            matched = true
+        elseif track and nameMatchesBlock(track.Name) then
+            matched = true
+        elseif anim and nameMatchesBlock(anim.Name) then
+            matched = true
         end
-        cur = cur.Parent
-    end
-    return nil
+        if not matched then return end
+        if not blockDistanceOK(killer) then return end
+        createBlockBox(killer)
+    end))
 end
 
-local function nearestKiller(pos)
-    local kf = getKillersFolder()
-    if not kf then return nil end
-    local best, bestD
-    for _, k in ipairs(kf:GetChildren()) do
-        local kr = k:IsA("Model") and k:FindFirstChild("HumanoidRootPart")
-        if kr and distanceOK(k) then
-            local d = pos and (kr.Position - pos).Magnitude or 0
-            if (not pos or d < 40) and (not bestD or d < bestD) then best, bestD = k, d end
+local function hookSound(killer, s)
+    if not s:IsA("Sound") then return end
+    if s:GetAttribute("DoeyAB_Hooked") then return end
+    s:SetAttribute("DoeyAB_Hooked", true)
+
+    local function check()
+        if not _G.AutoBlockEnabled or IsPlayerKiller() then return end
+        local sid = idKey(s.SoundId)
+        local matched = false
+        if sid and BLOCK_SOUND_IDS[sid] then
+            matched = true
+        elseif nameMatchesBlock(s.Name) then
+            matched = true
+            if sid then BLOCK_SOUND_IDS[sid] = true end -- learn
         end
+        if not matched then return end
+        if not blockDistanceOK(killer) then return end
+        createBlockBox(killer)
     end
-    return best
+
+    addConn(killer, s.Played:Connect(check))
+    addConn(killer, s:GetPropertyChangedSignal("Playing"):Connect(function()
+        if s.Playing then check() end
+    end))
+    -- catch already-playing sounds
+    if s.IsPlaying or s.Playing then task.defer(check) end
 end
 
---── Firing ──────────────────────────────────────────────────────────
-local lastFire = setmetatable({}, {__mode = "k"})
+local function onAbilityAttrChanged(killer, attrName)
+    if not _G.AutoBlockEnabled or IsPlayerKiller() then return end
+    local name = getBlockAbilityName(killer, attrName)
+    -- also: if the changed attr itself is a matching string value
+    local ok, val = pcall(function() return killer:GetAttribute(attrName) end)
+    if ok and type(val) == "string" and nameMatchesBlock(val) then
+        if blockDistanceOK(killer) then createBlockBox(killer) end
+        return
+    end
+    if name and nameMatchesBlock(name) and blockDistanceOK(killer) then
+        createBlockBox(killer)
+    end
+end
 
-local function fire(killer)
-    if not killer or shuttingDown() or not _G.AutoBlockEnabled or isKiller() then return end
+local function hookKillerFiltered(killer)
+    if not killer or not killer:IsA("Model") then return end
     if killer == (LP and LP.Character) then return end
-    local now = os.clock()
-    if now - (lastFire[killer] or 0) < 0.15 then return end
-    if not distanceOK(killer) then return end
-    lastFire[killer] = now
-    makeBox(killer)
-end
+    if blockHookedKillers[killer] then return end
+    blockHookedKillers[killer] = true
 
-local function trigger(inst)
-    local k = killerOf(inst) or nearestKiller(posOf(inst))
-    fire(k)
-end
-
---── Hooks ───────────────────────────────────────────────────────────
-local hookedSet = setmetatable({}, {__mode = "k"})
-local function once(inst, tag)
-    local t = hookedSet[inst]
-    if not t then t = {} hookedSet[inst] = t end
-    if t[tag] then return false end
-    t[tag] = true
-    return true
-end
-
-local function checkSound(s)
-    local id = idOf(s.SoundId)
-    if (id and soundIds[id]) or nameMatches(s.Name) then
-        if id then soundIds[id] = true end
-        trigger(s)
-    end
-end
-
-local function hookSound(s)
-    if not once(s, "snd") then return end
-    s.Played:Connect(function() checkSound(s) end)
-    s:GetPropertyChangedSignal("Playing"):Connect(function()
-        if s.Playing then checkSound(s) end
-    end)
-end
-
-local function onTrack(killer, t)
-    local anim = t.Animation
-    local id = idOf(anim and anim.AnimationId)
-    if (id and animIds[id]) or nameMatches(t.Name) or (anim and nameMatches(anim.Name)) then
-        if id then animIds[id] = true end
-        fire(killer)
-    end
-end
-
-local function hookAnimator(a, killer)
-    if not once(a, "anim") then return end
-    a.AnimationPlayed:Connect(function(t) onTrack(killer, t) end)
-    for _, t in ipairs(a:GetPlayingAnimationTracks()) do onTrack(killer, t) end
-end
-
-local function hookAttrs(inst, killer)
-    if not once(inst, "attr") then return end
-    inst.AttributeChanged:Connect(function(attr)
-        local v = inst:GetAttribute(attr)
-        if nameMatches(attr) or (type(v) == "string" and nameMatches(v)) then fire(killer) end
-    end)
-end
-
-local function hookValue(v, killer)
-    if not once(v, "val") then return end
-    v.Changed:Connect(function(val)
-        if type(val) == "string" and nameMatches(val) then fire(killer) end
-    end)
-end
-
-local function process(inst, live)
-    if inst:IsA("Animation") then
-        if nameMatches(inst.Name) then
-            local id = idOf(inst.AnimationId); if id then animIds[id] = true end
-        end
-    elseif inst:IsA("Sound") then
-        if nameMatches(inst.Name) then
-            local id = idOf(inst.SoundId); if id then soundIds[id] = true end
-        end
-        hookSound(inst)
-        if live and inst.IsPlaying then checkSound(inst) end
+    -- Humanoid / Animator (current + late)
+    local hum = killer:FindFirstChildOfClass("Humanoid")
+    if hum then
+        local animator = hum:FindFirstChildOfClass("Animator")
+        if animator then tryHookAnimator(killer, animator) end
     end
 
-    local killer = killerOf(inst)
-    if killer then
-        if inst:IsA("Animator") then hookAnimator(inst, killer) end
-        hookAttrs(inst, killer)
-        if inst:IsA("ValueBase") then
-            hookValue(inst, killer)
-            if live and type(inst.Value) == "string" and nameMatches(inst.Value) then fire(killer) end
+    -- Existing descendants
+    for _, d in ipairs(killer:GetDescendants()) do
+        if d:IsA("Sound") then
+            hookSound(killer, d)
+        elseif d:IsA("Animator") then
+            tryHookAnimator(killer, d)
         end
     end
 
-    if live and not inst:IsA("Animation") and not inst:IsA("Sound")
-        and nameMatches(inst.Name) and inst:IsDescendantOf(Workspace) then
-        trigger(inst)
+    -- Late-added Humanoid / Animator / Sound
+    addConn(killer, killer.DescendantAdded:Connect(function(d)
+        if d:IsA("Sound") then
+            hookSound(killer, d)
+        elseif d:IsA("Animator") then
+            tryHookAnimator(killer, d)
+        elseif d:IsA("Humanoid") then
+            local a = d:FindFirstChildOfClass("Animator")
+            if a then tryHookAnimator(killer, a) end
+            addConn(killer, d.ChildAdded:Connect(function(c)
+                if c:IsA("Animator") then tryHookAnimator(killer, c) end
+            end))
+        end
+    end))
+
+    -- Attribute listeners: each attr actually checks ITS value (not only AbilityLastUsed)
+    local lastAbilityToken = killer:GetAttribute("AbilityLastUsed")
+    addConn(killer, killer:GetAttributeChangedSignal("AbilityLastUsed"):Connect(function()
+        local cur = killer:GetAttribute("AbilityLastUsed")
+        if cur == lastAbilityToken then return end
+        lastAbilityToken = cur
+        onAbilityAttrChanged(killer, "AbilityLastUsed")
+    end))
+
+    for _, attr in ipairs({"AbilityName","LastAbility","CurrentAbility","LastAbilityName","AbilityUsed","Ability","CurrentAttack"}) do
+        addConn(killer, killer:GetAttributeChangedSignal(attr):Connect(function()
+            onAbilityAttrChanged(killer, attr)
+        end))
     end
+
+    -- Cleanup when killer is destroyed / leaves
+    addConn(killer, killer.Destroying:Connect(function()
+        disconnectKiller(killer)
+    end))
+    addConn(killer, killer.AncestryChanged:Connect(function(_, parent)
+        if not parent then disconnectKiller(killer) end
+    end))
 end
 
-local addedConn = game.DescendantAdded:Connect(function(d)
-    if not _G.AutoBlockEnabled or shuttingDown() then return end
-    process(d, true)
-end)
-
+-- Faster poll (0.15s) so new killers are hooked quickly
 task.spawn(function()
-    local ok, all = pcall(function() return game:GetDescendants() end)
-    if not ok then return end
-    for i, d in ipairs(all) do
-        if shuttingDown() then return end
-        pcall(process, d, false)
-        if i % 1500 == 0 then task.wait() end
-    end
-end)
-
-task.spawn(function()
-    local setup = setmetatable({}, {__mode = "k"})
-    while not shuttingDown() do
-        if _G.AutoBlockEnabled then
-            local kf = getKillersFolder()
+    while not _ShuttingDown do
+        task.wait(0.15)
+        if _G.AutoBlockEnabled and not IsPlayerKiller() then
+            local pf = Workspace:FindFirstChild("Players")
+            local kf = pf and pf:FindFirstChild("Killers")
+            if not kf then kf = Workspace:FindFirstChild("Killers") end
             if kf then
                 for _, k in ipairs(kf:GetChildren()) do
-                    if k:IsA("Model") and not setup[k] and k ~= (LP and LP.Character) then
-                        setup[k] = true
-                        process(k, false)
-                        for _, d in ipairs(k:GetDescendants()) do pcall(process, d, false) end
+                    if k:IsA("Model") and k ~= (LP and LP.Character) then
+                        pcall(hookKillerFiltered, k)
                     end
                 end
             end
         end
-        task.wait(0.25)
     end
-    if addedConn then pcall(function() addedConn:Disconnect() end) end
 end)
 
 function StopABDetect()
     _ShuttingDown = true
-    if addedConn then pcall(function() addedConn:Disconnect() end); addedConn = nil end
+    for k in pairs(blockHookedKillers) do
+        disconnectKiller(k)
+    end
 end
 
 function SyncABDetect()
-    -- game-wide hooks stay live; fire() checks _G.AutoBlockEnabled
+    -- poll loop watches _G.AutoBlockEnabled
 end
 
-print("[Doey Block] v4 game-wide name filter active")
+_G.scanAllKillerAssets = scanAllKillerAssets
+_G.nameMatchesBlock = nameMatchesBlock
+
+print("[Doey Block] name-filtered detection (bugfixed) loaded")
 
 -- ============================================================
 --  AUTO PARRY (Guest sound → Punch)
@@ -2030,7 +2185,7 @@ MenuSec:Button({
 
 WindUI:Notify({
     Title = "Doey hub",
-    Content = "Loaded — Auto Block v4 (name filter) + red/green box + HDT + Parry + Aimbot",
+    Content = "Loaded — Auto Block (bugfixed) + red/green box + HDT + Parry + Aimbot",
     Duration = 5,
 })
 
