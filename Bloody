@@ -132,23 +132,34 @@ local function ParseColor(c, r, g, b)
 end
 
 -- ============================================================
---  AUTO BLOCK — name-filtered detection (bugfixed)
---  Wired to NS box: red = not in, green = in, block ONLY when in box
+--  AUTO BLOCK — reliable name/anim/sound/attr detection
+--  Box facing check (red/green) + HRP point-in-box (not only GetPartsInPart)
 -- ============================================================
 
 local LP = LocalPlayer
 local _ShuttingDown = false
+_G.VortexBlockRange = _G.VortexBlockRange or 28
+_G.AutoBlockDebug = _G.AutoBlockDebug or false
+
+local function dbg(...)
+    if _G.AutoBlockDebug then
+        print("[Doey Block]", ...)
+    end
+end
 
 local function IsPlayerKiller()
+    local c = LP and LP.Character
+    if c and c.Parent and c.Parent.Name == "Killers" then return true end
     return KillerState and KillerState.isKiller == true
 end
 
 _G.BlockAbilityNames = {
     "PERFORATING", "LACERATE", "EVISCERATE", "CARVING SLASH",
     "STAB", "TAG", "SLASH", "ENRAGED SLASH",
+    "Slash", "Tag", "Stab", "Carving Slash", "Eviscerate", "Lacerate",
+    "M1", "Basic", "Swing", "Attack",
 }
 
--- Normalize for matching: collapse separators, lower, pad for word boundaries
 local function normalizeName(s)
     if type(s) ~= "string" then return "" end
     s = s:gsub("(%l)(%u)", "%1 %2")
@@ -159,7 +170,6 @@ local function normalizeName(s)
     return s
 end
 
--- Prebuild padded patterns for word-boundary-ish matching (avoids TAG in STAGE etc.)
 local BLOCK_NAME_PATTERNS = {}
 do
     local seen = {}
@@ -181,16 +191,13 @@ local function nameMatchesBlock(raw)
     return false
 end
 
--- Always store / lookup IDs as STRING keys
 local function idKey(v)
     if v == nil then return nil end
-    local s = tostring(v):match("%d+")
-    return s
+    return tostring(v):match("%d+")
 end
 
-local BLOCK_ANIM_IDS = {}   -- string keys
-local BLOCK_SOUND_IDS = {}  -- string keys
-local BLOCK_SOUND_FIELDS = {"Sounds","Sound","SFX","Sfx","SoundEffects","SoundIds"}
+local BLOCK_ANIM_IDS = {}
+local BLOCK_SOUND_IDS = {}
 
 local function extractIds(v, out)
     out = out or {}
@@ -198,22 +205,16 @@ local function extractIds(v, out)
         depth = depth or 0
         if depth > 8 or x == nil then return end
         local t = type(x)
-        if t == "number" then
-            local k = idKey(x); if k then out[k] = true end
-        elseif t == "string" then
+        if t == "number" or t == "string" then
             local k = idKey(x); if k then out[k] = true end
         elseif t == "table" then
-            -- AnimationId / SoundId fields
             if x.AnimationId ~= nil then local k = idKey(x.AnimationId); if k then out[k] = true end end
             if x.SoundId ~= nil then local k = idKey(x.SoundId); if k then out[k] = true end end
             if x.Id ~= nil then local k = idKey(x.Id); if k then out[k] = true end end
             for _, child in pairs(x) do walk(child, depth + 1) end
         elseif typeof(x) == "Instance" then
-            if x:IsA("Animation") then
-                local k = idKey(x.AnimationId); if k then out[k] = true end
-            elseif x:IsA("Sound") then
-                local k = idKey(x.SoundId); if k then out[k] = true end
-            end
+            if x:IsA("Animation") then local k = idKey(x.AnimationId); if k then out[k] = true end
+            elseif x:IsA("Sound") then local k = idKey(x.SoundId); if k then out[k] = true end end
         end
     end
     walk(v, 0)
@@ -222,7 +223,6 @@ end
 
 local function collectNamedAssets(container, out)
     if type(container) ~= "table" then return end
-    -- support both map style { Slash = ... } and array style { {Name="Slash", ...}, id, ... }
     for key, value in pairs(container) do
         if type(key) == "string" and nameMatchesBlock(key) then
             extractIds(value, out)
@@ -231,7 +231,6 @@ local function collectNamedAssets(container, out)
             if type(entryName) == "string" and nameMatchesBlock(entryName) then
                 extractIds(value, out)
             elseif type(key) == "number" then
-                -- array of raw ids
                 extractIds(value, out)
             end
         elseif type(key) == "number" then
@@ -242,16 +241,12 @@ end
 
 local function collectBlockAssets(cfg)
     if type(cfg) ~= "table" then return end
-    if type(cfg.Animations) == "table" then
-        collectNamedAssets(cfg.Animations, BLOCK_ANIM_IDS)
-    end
+    if type(cfg.Animations) == "table" then collectNamedAssets(cfg.Animations, BLOCK_ANIM_IDS) end
     for _, field in ipairs({"M1","M1s","BasicAttack","BasicAttacks","Melee"}) do
         if cfg[field] ~= nil then extractIds(cfg[field], BLOCK_ANIM_IDS) end
     end
-    for _, field in ipairs(BLOCK_SOUND_FIELDS) do
-        if type(cfg[field]) == "table" then
-            collectNamedAssets(cfg[field], BLOCK_SOUND_IDS)
-        end
+    for _, field in ipairs({"Sounds","Sound","SFX","Sfx","SoundEffects","SoundIds"}) do
+        if type(cfg[field]) == "table" then collectNamedAssets(cfg[field], BLOCK_SOUND_IDS) end
     end
 end
 
@@ -259,15 +254,12 @@ local function loadModuleAssets(mod)
     if not mod or not mod:IsA("ModuleScript") then return end
     task.spawn(function()
         local ok, data = pcall(require, mod)
-        if ok and type(data) == "table" then
-            collectBlockAssets(data)
-        end
+        if ok and type(data) == "table" then collectBlockAssets(data) end
     end)
 end
 
 local function scanFolderDeep(folder)
     if not folder then return end
-    -- Config/Behavior on the folder itself
     for _, cfgName in ipairs({"Config", "Behavior", "Abilities", "Stats"}) do
         local mod = folder:FindFirstChild(cfgName)
         if mod then loadModuleAssets(mod) end
@@ -285,93 +277,100 @@ local function scanFolderDeep(folder)
 end
 
 local function scanAllKillerAssets()
-    -- incremental: do NOT wipe existing IDs (streaming-safe)
     local assets = ReplicatedStorage:FindFirstChild("Assets")
     if not assets then return end
     local killers = assets:FindFirstChild("Killers")
     if killers then
-        -- flat modules directly under Killers
         for _, child in ipairs(killers:GetChildren()) do
-            if child:IsA("ModuleScript") then
-                loadModuleAssets(child)
-            elseif child:IsA("Folder") or child:IsA("Model") then
-                scanFolderDeep(child)
-            end
+            if child:IsA("ModuleScript") then loadModuleAssets(child)
+            elseif child:IsA("Folder") or child:IsA("Model") then scanFolderDeep(child) end
         end
     end
     local skins = assets:FindFirstChild("Skins")
     local sk = skins and skins:FindFirstChild("Killers")
     if sk then
         for _, base in ipairs(sk:GetChildren()) do
-            if base:IsA("Folder") or base:IsA("Model") then
-                scanFolderDeep(base)
-            end
+            if base:IsA("Folder") or base:IsA("Model") then scanFolderDeep(base) end
         end
     end
     local ac, sc = 0, 0
     for _ in pairs(BLOCK_ANIM_IDS) do ac = ac + 1 end
     for _ in pairs(BLOCK_SOUND_IDS) do sc = sc + 1 end
-    print(string.format("[Doey Block] Assets: %d anims + %d sounds", ac, sc))
+    dbg("assets anims=", ac, "sounds=", sc)
 end
 
 scanAllKillerAssets()
--- periodic re-scan for streamed assets
 task.spawn(function()
     while not _ShuttingDown do
-        task.wait(8)
+        task.wait(6)
         if _G.AutoBlockEnabled then pcall(scanAllKillerAssets) end
     end
 end)
-
-local ATTR_NAME_LIST = {
-    "AbilityName", "LastAbility", "CurrentAbility", "LastAbilityName",
-    "AbilityUsed", "Ability", "CurrentAttack", "AbilityLastUsed",
-}
-
-local function getBlockAbilityName(killer, preferAttr)
-    if not killer then return nil end
-    -- Prefer the attribute that just changed if provided
-    if preferAttr then
-        local ok, val = pcall(function() return killer:GetAttribute(preferAttr) end)
-        if ok and type(val) == "string" and val ~= "" then return val end
-    end
-    for _, attr in ipairs(ATTR_NAME_LIST) do
-        local ok, val = pcall(function() return killer:GetAttribute(attr) end)
-        if ok and type(val) == "string" and val ~= "" then return val end
-    end
-    return nil
-end
 
 local function blockDistanceOK(killer)
     local char = LP and LP.Character
     local my = char and char:FindFirstChild("HumanoidRootPart")
     local kr = killer and killer:FindFirstChild("HumanoidRootPart")
     if not my or not kr then return false end
-    return (kr.Position - my.Position).Magnitude < (_G.VortexBlockRange or 28)
+    return (kr.Position - my.Position).Magnitude <= (_G.VortexBlockRange or 28)
 end
 
 -- ============================================================
---  NS BOX (facing check) — red / green, block only when inside
+--  Fire block — try buffer AND plain string (games vary)
+-- ============================================================
+local function fireBlockNow()
+    local rem = getRemote()
+    if not rem then
+        dbg("no remote")
+        return false
+    end
+    local mode = _G.BlockMode or "Guest 1337"
+    local abilityName = (mode == "007n7") and "Clone" or "Block"
+    local payload = (mode == "007n7") and "\3\5\0\0\0Clone" or "\3\5\0\0\0Block"
+
+    local ok1 = pcall(function()
+        rem:FireServer("UseActorAbility", { buffer.fromstring(payload) })
+    end)
+    local ok2 = pcall(function()
+        rem:FireServer("UseActorAbility", { abilityName })
+    end)
+    local ok3 = pcall(function()
+        rem:FireServer(unpack({ "UseActorAbility", { buffer.fromstring(payload) } }))
+    end)
+    dbg("fireBlock", abilityName, ok1, ok2, ok3)
+    return ok1 or ok2 or ok3
+end
+
+-- ============================================================
+--  NS BOX — reliable in-box test via HRP local space
 -- ============================================================
 local NS_KILLER_HITBOX = {
-    ["CoolKid"]   = { dura = 0.05, life = 0.05, width = 5, length = 7, height = 6 },
-    ["Slasher"]   = { dura = 0.35, life = 0.35 },
-    ["1x1x1x1"]   = { dura = 0.45, life = 0.45 },
-    ["JohnDoe"]   = { dura = 0.45, life = 0.45 },
-    ["John Doe"]  = { dura = 0.45, life = 0.45 },
-    ["Nosferatu"] = { dura = 0.42, life = 0.42 },
-    ["Sixer"]     = { dura = 0.42, life = 0.42, offset = 6.0 },
-    ["Noli"]      = { dura = 0.37, life = 0.37 },
-    ["Azure"]     = { dura = 0.35, life = 0.35 },
+    ["CoolKid"]   = { dura = 0.35, life = 0.12, width = 6, length = 8, height = 7 },
+    ["Slasher"]   = { dura = 0.45, life = 0.12, width = 6, length = 9, height = 7 },
+    ["1x1x1x1"]   = { dura = 0.50, life = 0.12, width = 6, length = 9, height = 7 },
+    ["JohnDoe"]   = { dura = 0.50, life = 0.12, width = 6, length = 9, height = 7 },
+    ["John Doe"]  = { dura = 0.50, life = 0.12, width = 6, length = 9, height = 7 },
+    ["Nosferatu"] = { dura = 0.48, life = 0.12, width = 6, length = 9, height = 7 },
+    ["Sixer"]     = { dura = 0.48, life = 0.12, width = 6, length = 10, height = 7, offset = 6.0 },
+    ["Noli"]      = { dura = 0.42, life = 0.12, width = 6, length = 9, height = 7 },
+    ["Azure"]     = { dura = 0.40, life = 0.12, width = 6, length = 9, height = 7 },
 }
-local NS_DEFAULT_HITBOX = { dura = 0.26, life = 0.26 }
+local NS_DEFAULT_HITBOX = { dura = 0.40, life = 0.12, width = 6, length = 9, height = 7 }
 
 local function NS_getKillerHitbox(killerName)
     if not killerName then return NS_DEFAULT_HITBOX end
     for name, val in pairs(NS_KILLER_HITBOX) do
-        if string.find(killerName, name, 1, true) then return val end
+        if string.find(tostring(killerName), name, 1, true) then return val end
     end
     return NS_DEFAULT_HITBOX
+end
+
+local function pointInBox(worldPos, boxCF, boxSize)
+    local localPos = boxCF:PointToObjectSpace(worldPos)
+    local half = boxSize * 0.5
+    return math.abs(localPos.X) <= half.X
+        and math.abs(localPos.Y) <= half.Y
+        and math.abs(localPos.Z) <= half.Z
 end
 
 local _ns_spamThread = nil
@@ -380,8 +379,8 @@ local function NS_spamBlock(duration)
     _ns_spamThread = task.spawn(function()
         local endTime = tick() + duration
         while tick() < endTime do
-            fireBlockRemote()
-            task.wait(0.001)
+            fireBlockNow()
+            task.wait(0.03)
         end
         _ns_spamThread = nil
     end)
@@ -390,76 +389,83 @@ end
 local function NS_makeHitboxAndCheck(killerModel)
     if IsPlayerKiller() then return end
     if not killerModel or not killerModel.Parent then return end
-    local killerRoot = killerModel:FindFirstChild("HumanoidRootPart") or killerModel:FindFirstChild("RootPart")
-    if not killerRoot then return end
 
     local hbCfg = NS_getKillerHitbox(killerModel.Name)
     local m = Settings.HitboxMultiplier or 1
-    local size = Vector3.new((hbCfg.width or 6) * m, (hbCfg.height or 6) * m, (hbCfg.length or 9) * m)
+    local size = Vector3.new(
+        (hbCfg.width or 6) * m,
+        (hbCfg.height or 7) * m,
+        (hbCfg.length or 9) * m
+    )
+    local dura = hbCfg.dura or 0.40
+    local life = hbCfg.life or 0.12
+    local offsetVal = hbCfg.offset or Settings.HitboxOffset or 3
 
-    local op = OverlapParams.new()
-    op.FilterType = Enum.RaycastFilterType.Exclude
-    op.FilterDescendantsInstances = { killerModel }
+    dbg("box start for", killerModel.Name, "size", size, "offset", offsetVal)
 
     task.spawn(function()
         local startTime = tick()
         local blockedOnce = false
-        while tick() - startTime < (hbCfg.dura or 0.26) do
+        while tick() - startTime < dura do
             if IsPlayerKiller() or not killerModel.Parent then break end
             local ckr = killerModel:FindFirstChild("HumanoidRootPart") or killerModel:FindFirstChild("RootPart")
             if not ckr then break end
 
-            local offsetVal = hbCfg.offset or Settings.HitboxOffset or 3
-            local frozenCFrame = ckr.CFrame * CFrame.new(0, 0, -offsetVal)
+            local myChar = LP and LP.Character
+            local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+            if not myRoot then break end
 
-            local probe = Instance.new("Part")
-            probe.Name = "AutoBlockHitbox_Frame"
-            probe.Size = size
-            probe.CFrame = frozenCFrame
-            probe.Anchored = true
-            probe.CanCollide = false
-            probe.CanTouch = false
-            probe.CanQuery = false
-            probe.CastShadow = false
-            probe.Material = Enum.Material.ForceField
-            probe.Parent = Workspace
+            local boxCF = ckr.CFrame * CFrame.new(0, 0, -offsetVal)
 
-            local playerInBox = false
-            for _, part in ipairs(workspace:GetPartsInPart(probe, op)) do
-                local hum = part.Parent and part.Parent:FindFirstChildOfClass("Humanoid")
-                if hum and hum.Health > 0 and Players:GetPlayerFromCharacter(hum.Parent) == LocalPlayer then
-                    playerInBox = true
-                    break
+            -- Primary: reliable math check on HRP
+            local playerInBox = pointInBox(myRoot.Position, boxCF, size)
+
+            -- Secondary: also test a few character parts if HRP misses
+            if not playerInBox and myChar then
+                for _, partName in ipairs({"UpperTorso", "Torso", "Head", "LowerTorso"}) do
+                    local p = myChar:FindFirstChild(partName)
+                    if p and p:IsA("BasePart") and pointInBox(p.Position, boxCF, size) then
+                        playerInBox = true
+                        break
+                    end
                 end
             end
 
-            local col = playerInBox and COLOR_IN or COLOR_OUT
-            probe.Color = col
-            probe.Transparency = Settings.ShowHitboxVisual and Settings.HitboxTransparency or 1
-
+            -- Visual probe
             if Settings.ShowHitboxVisual then
+                local probe = Instance.new("Part")
+                probe.Name = "AutoBlockHitbox_Frame"
+                probe.Size = size
+                probe.CFrame = boxCF
+                probe.Anchored = true
+                probe.CanCollide = false
+                probe.CanTouch = false
+                probe.CanQuery = false
+                probe.CastShadow = false
+                probe.Material = Enum.Material.ForceField
+                probe.Color = playerInBox and COLOR_IN or COLOR_OUT
+                probe.Transparency = Settings.HitboxTransparency or 0.45
+                probe.Parent = Workspace
                 local sb = Instance.new("SelectionBox")
                 sb.Adornee = probe
-                sb.Color3 = col
+                sb.Color3 = probe.Color
                 sb.LineThickness = 0.05
                 sb.Transparency = Settings.OutlineTransparency or 0.4
-                sb.Visible = true
                 sb.Parent = probe
+                Debris:AddItem(probe, life)
             end
-
-            Debris:AddItem(probe, hbCfg.life or 0.26)
 
             if playerInBox and not blockedOnce then
                 blockedOnce = true
-                fireBlockRemote()
-                fireBlockRemote()
-                fireBlockRemote()
-                fireBlockRemote()
-                NS_spamBlock(0.05)
+                dbg("IN BOX — firing block")
+                fireBlockNow()
+                fireBlockNow()
+                NS_spamBlock(0.12)
             end
 
             RunService.Heartbeat:Wait()
         end
+        dbg("box end", killerModel.Name, "blocked=", blockedOnce)
     end)
 end
 
@@ -469,15 +475,16 @@ local function createBlockBox(killer)
     if IsPlayerKiller() then return end
     if not _G.AutoBlockEnabled then return end
     local now = os.clock()
-    if now - (lastBoxFire[killer] or 0) < 0.12 then return end
+    if now - (lastBoxFire[killer] or 0) < 0.10 then return end
     lastBoxFire[killer] = now
+    dbg("createBlockBox", killer.Name)
     NS_makeHitboxAndCheck(killer)
 end
 
 -- ============================================================
---  Per-killer hooks (with cleanup + late Animator)
+--  Hooks
 -- ============================================================
-local blockHookedKillers = setmetatable({}, { __mode = "k" }) -- auto GC dead models
+local blockHookedKillers = setmetatable({}, { __mode = "k" })
 local killerConns = setmetatable({}, { __mode = "k" })
 
 local function disconnectKiller(killer)
@@ -495,9 +502,18 @@ local function addConn(killer, conn)
     list[#list + 1] = conn
 end
 
+local function tryTrigger(killer, reason)
+    if not _G.AutoBlockEnabled or IsPlayerKiller() then return end
+    if not blockDistanceOK(killer) then
+        dbg("skip distance", reason, killer and killer.Name)
+        return
+    end
+    dbg("trigger", reason, killer and killer.Name)
+    createBlockBox(killer)
+end
+
 local function tryHookAnimator(killer, animator)
     if not animator or not animator:IsA("Animator") then return end
-    -- tag so we don't double-hook the same animator
     if animator:GetAttribute("DoeyAB_Hooked") then return end
     animator:SetAttribute("DoeyAB_Hooked", true)
     addConn(killer, animator.AnimationPlayed:Connect(function(track)
@@ -505,16 +521,16 @@ local function tryHookAnimator(killer, animator)
         local anim = track and track.Animation
         local id = idKey(anim and anim.AnimationId)
         local matched = false
-        if id and BLOCK_ANIM_IDS[id] then
-            matched = true
-        elseif track and nameMatchesBlock(track.Name) then
-            matched = true
-        elseif anim and nameMatchesBlock(anim.Name) then
-            matched = true
+        if id and BLOCK_ANIM_IDS[id] then matched = true end
+        if track and nameMatchesBlock(track.Name) then matched = true end
+        if anim and nameMatchesBlock(anim.Name) then matched = true end
+        -- learn id when name matches
+        if matched and id then BLOCK_ANIM_IDS[id] = true end
+        if not matched then
+            dbg("anim skip", track and track.Name, id)
+            return
         end
-        if not matched then return end
-        if not blockDistanceOK(killer) then return end
-        createBlockBox(killer)
+        tryTrigger(killer, "anim:" .. tostring(track and track.Name))
     end))
 end
 
@@ -527,36 +543,38 @@ local function hookSound(killer, s)
         if not _G.AutoBlockEnabled or IsPlayerKiller() then return end
         local sid = idKey(s.SoundId)
         local matched = false
-        if sid and BLOCK_SOUND_IDS[sid] then
+        if sid and BLOCK_SOUND_IDS[sid] then matched = true end
+        if nameMatchesBlock(s.Name) then
             matched = true
-        elseif nameMatchesBlock(s.Name) then
-            matched = true
-            if sid then BLOCK_SOUND_IDS[sid] = true end -- learn
+            if sid then BLOCK_SOUND_IDS[sid] = true end
         end
         if not matched then return end
-        if not blockDistanceOK(killer) then return end
-        createBlockBox(killer)
+        tryTrigger(killer, "sound:" .. tostring(s.Name))
     end
 
     addConn(killer, s.Played:Connect(check))
     addConn(killer, s:GetPropertyChangedSignal("Playing"):Connect(function()
         if s.Playing then check() end
     end))
-    -- catch already-playing sounds
     if s.IsPlaying or s.Playing then task.defer(check) end
 end
 
 local function onAbilityAttrChanged(killer, attrName)
     if not _G.AutoBlockEnabled or IsPlayerKiller() then return end
-    local name = getBlockAbilityName(killer, attrName)
-    -- also: if the changed attr itself is a matching string value
     local ok, val = pcall(function() return killer:GetAttribute(attrName) end)
     if ok and type(val) == "string" and nameMatchesBlock(val) then
-        if blockDistanceOK(killer) then createBlockBox(killer) end
+        tryTrigger(killer, "attr:" .. attrName .. "=" .. val)
         return
     end
-    if name and nameMatchesBlock(name) and blockDistanceOK(killer) then
-        createBlockBox(killer)
+    -- AbilityLastUsed counter style: scan name attrs
+    if attrName == "AbilityLastUsed" or type(val) == "number" then
+        for _, a in ipairs({"AbilityName","LastAbility","CurrentAbility","LastAbilityName","Ability","CurrentAttack","AbilityUsed"}) do
+            local ok2, v2 = pcall(function() return killer:GetAttribute(a) end)
+            if ok2 and type(v2) == "string" and nameMatchesBlock(v2) then
+                tryTrigger(killer, "attrScan:" .. a .. "=" .. v2)
+                return
+            end
+        end
     end
 end
 
@@ -565,29 +583,22 @@ local function hookKillerFiltered(killer)
     if killer == (LP and LP.Character) then return end
     if blockHookedKillers[killer] then return end
     blockHookedKillers[killer] = true
+    dbg("hooked killer", killer.Name)
 
-    -- Humanoid / Animator (current + late)
     local hum = killer:FindFirstChildOfClass("Humanoid")
     if hum then
         local animator = hum:FindFirstChildOfClass("Animator")
         if animator then tryHookAnimator(killer, animator) end
     end
 
-    -- Existing descendants
     for _, d in ipairs(killer:GetDescendants()) do
-        if d:IsA("Sound") then
-            hookSound(killer, d)
-        elseif d:IsA("Animator") then
-            tryHookAnimator(killer, d)
-        end
+        if d:IsA("Sound") then hookSound(killer, d)
+        elseif d:IsA("Animator") then tryHookAnimator(killer, d) end
     end
 
-    -- Late-added Humanoid / Animator / Sound
     addConn(killer, killer.DescendantAdded:Connect(function(d)
-        if d:IsA("Sound") then
-            hookSound(killer, d)
-        elseif d:IsA("Animator") then
-            tryHookAnimator(killer, d)
+        if d:IsA("Sound") then hookSound(killer, d)
+        elseif d:IsA("Animator") then tryHookAnimator(killer, d)
         elseif d:IsA("Humanoid") then
             local a = d:FindFirstChildOfClass("Animator")
             if a then tryHookAnimator(killer, a) end
@@ -597,7 +608,6 @@ local function hookKillerFiltered(killer)
         end
     end))
 
-    -- Attribute listeners: each attr actually checks ITS value (not only AbilityLastUsed)
     local lastAbilityToken = killer:GetAttribute("AbilityLastUsed")
     addConn(killer, killer:GetAttributeChangedSignal("AbilityLastUsed"):Connect(function()
         local cur = killer:GetAttribute("AbilityLastUsed")
@@ -612,19 +622,15 @@ local function hookKillerFiltered(killer)
         end))
     end
 
-    -- Cleanup when killer is destroyed / leaves
-    addConn(killer, killer.Destroying:Connect(function()
-        disconnectKiller(killer)
-    end))
+    addConn(killer, killer.Destroying:Connect(function() disconnectKiller(killer) end))
     addConn(killer, killer.AncestryChanged:Connect(function(_, parent)
         if not parent then disconnectKiller(killer) end
     end))
 end
 
--- Faster poll (0.15s) so new killers are hooked quickly
 task.spawn(function()
     while not _ShuttingDown do
-        task.wait(0.15)
+        task.wait(0.12)
         if _G.AutoBlockEnabled and not IsPlayerKiller() then
             local pf = Workspace:FindFirstChild("Players")
             local kf = pf and pf:FindFirstChild("Killers")
@@ -642,19 +648,21 @@ end)
 
 function StopABDetect()
     _ShuttingDown = true
-    for k in pairs(blockHookedKillers) do
-        disconnectKiller(k)
-    end
+    for k in pairs(blockHookedKillers) do disconnectKiller(k) end
 end
 
 function SyncABDetect()
-    -- poll loop watches _G.AutoBlockEnabled
+    if _G.AutoBlockEnabled then
+        _ShuttingDown = false
+        pcall(scanAllKillerAssets)
+    end
 end
 
 _G.scanAllKillerAssets = scanAllKillerAssets
 _G.nameMatchesBlock = nameMatchesBlock
+_G.createBlockBox = createBlockBox
 
-print("[Doey Block] name-filtered detection (bugfixed) loaded")
+print("[Doey Block] reliable auto-block loaded")
 
 -- ============================================================
 --  AUTO PARRY (Guest sound → Punch)
@@ -1826,10 +1834,18 @@ ABMainSec:Toggle({
     Title = "Enable Auto Block",
     Value = false,
     Callback = function(v)
-        _G.AutoBlockEnabled = v
-        Settings.AutoBlock = v
+        _G.AutoBlockEnabled = v and true or false
+        Settings.AutoBlock = _G.AutoBlockEnabled
+        if _G.AutoBlockEnabled then
+            _ShuttingDown = false
+        end
         SyncABDetect()
     end
+})
+ABMainSec:Toggle({
+    Title = "Debug Prints",
+    Value = false,
+    Callback = function(v) _G.AutoBlockDebug = v and true or false end
 })
 ABMainSec:Dropdown({
     Title = "Auto Block Type",
@@ -2185,7 +2201,7 @@ MenuSec:Button({
 
 WindUI:Notify({
     Title = "Doey hub",
-    Content = "Loaded — Auto Block (bugfixed) + red/green box + HDT + Parry + Aimbot",
+    Content = "Loaded — Auto Block fixed (HRP box + multi-fire) + HDT + Parry + Aimbot",
     Duration = 5,
 })
 
