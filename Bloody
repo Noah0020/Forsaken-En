@@ -133,10 +133,10 @@ end
 local LP = LocalPlayer
 local _ShuttingDown = false
 _G.VortexBlockRange = _G.VortexBlockRange or 28
-_G.AutoBlockDebug = _G.AutoBlockDebug or false
+nil = nil or false
 
 local function dbg(...)
-    if _G.AutoBlockDebug then
+    if nil then
         print("[Doey Block]", ...)
     end
 end
@@ -290,7 +290,6 @@ local function scanAllKillerAssets()
     local ac, sc = 0, 0
     for _ in pairs(BLOCK_ANIM_IDS) do ac = ac + 1 end
     for _ in pairs(BLOCK_SOUND_IDS) do sc = sc + 1 end
-    dbg("assets anims=", ac, "sounds=", sc)
 end
 
 scanAllKillerAssets()
@@ -309,28 +308,26 @@ local function blockDistanceOK(killer)
     return (kr.Position - my.Position).Magnitude <= (_G.VortexBlockRange or 28)
 end
 
--- Fire block — try buffer AND plain string (games vary)
-local function fireBlockNow()
-    local rem = getRemote()
-    if not rem then
-        dbg("no remote")
+-- Fire block once (single remote format)
+local lastGlobalBlock = 0
+local GLOBAL_BLOCK_COOLDOWN = 0.45
+
+local function fireBlockOnce()
+    local now = os.clock()
+    if now - lastGlobalBlock < GLOBAL_BLOCK_COOLDOWN then
         return false
     end
+    local rem = getRemote()
+    if not rem then return false end
     local mode = _G.BlockMode or "Guest 1337"
-    local abilityName = (mode == "007n7") and "Clone" or "Block"
     local payload = (mode == "007n7") and "\3\5\0\0\0Clone" or "\3\5\0\0\0Block"
-
-    local ok1 = pcall(function()
+    local ok = pcall(function()
         rem:FireServer("UseActorAbility", { buffer.fromstring(payload) })
     end)
-    local ok2 = pcall(function()
-        rem:FireServer("UseActorAbility", { abilityName })
-    end)
-    local ok3 = pcall(function()
-        rem:FireServer(unpack({ "UseActorAbility", { buffer.fromstring(payload) } }))
-    end)
-    dbg("fireBlock", abilityName, ok1, ok2, ok3)
-    return ok1 or ok2 or ok3
+    if ok then
+        lastGlobalBlock = now
+    end
+    return ok
 end
 
 -- NS BOX — reliable in-box test via HRP local space
@@ -363,34 +360,17 @@ local function pointInBox(worldPos, boxCF, boxSize)
         and math.abs(localPos.Z) <= half.Z
 end
 
-local _ns_spamThread = nil
-local function NS_spamBlock(duration)
-    if _ns_spamThread then task.cancel(_ns_spamThread) end
-    _ns_spamThread = task.spawn(function()
-        local endTime = tick() + duration
-        while tick() < endTime do
-            fireBlockNow()
-            task.wait(0.03)
-        end
-        _ns_spamThread = nil
-    end)
-end
-
 local function NS_makeHitboxAndCheck(killerModel)
     if IsPlayerKiller() then return end
     if not killerModel or not killerModel.Parent then return end
 
     local hbCfg = NS_getKillerHitbox(killerModel.Name)
-    -- user-controlled size; no offset, no multiplier
     local length = Settings.HitboxLength or hbCfg.length or 9
     local width  = Settings.HitboxWidth  or hbCfg.width  or 6
     local height = Settings.HitboxHeight or hbCfg.height or 7
-    -- Size: X=width, Y=height, Z=length (forward)
     local size = Vector3.new(width, height, length)
     local dura = hbCfg.dura or 0.40
     local life = hbCfg.life or 0.12
-
-    dbg("box start for", killerModel.Name, "L/W/H", length, width, height)
 
     task.spawn(function()
         local startTime = tick()
@@ -404,7 +384,7 @@ local function NS_makeHitboxAndCheck(killerModel)
             local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
             if not myRoot then break end
 
-            -- front-only: back face sits on killer HRP, box extends forward (-Z look)
+            -- front-only box: back face on killer HRP, extends forward only
             local boxCF = ckr.CFrame * CFrame.new(0, 0, -(length * 0.5))
 
             local playerInBox = pointInBox(myRoot.Position, boxCF, size)
@@ -441,17 +421,15 @@ local function NS_makeHitboxAndCheck(killerModel)
                 Debris:AddItem(probe, life)
             end
 
+            -- STRICT: only fire once, only when player is inside this box
             if playerInBox and not blockedOnce then
-                blockedOnce = true
-                dbg("IN BOX — firing block")
-                fireBlockNow()
-                fireBlockNow()
-                NS_spamBlock(0.12)
+                if fireBlockOnce() then
+                    blockedOnce = true
+                end
             end
 
             RunService.Heartbeat:Wait()
         end
-        dbg("box end", killerModel.Name, "blocked=", blockedOnce)
         local c = LP and LP.Character
         local h = c and c:FindFirstChildOfClass("Humanoid")
         if h and not (GH_Aimbot and GH_Aimbot.ActiveLock and GH_Aimbot.ActiveLock.IsActive) then
@@ -461,15 +439,24 @@ local function NS_makeHitboxAndCheck(killerModel)
 end
 
 local lastBoxFire = setmetatable({}, { __mode = "k" })
+local activeBox = setmetatable({}, { __mode = "k" })
 local function createBlockBox(killer)
     if not killer or not killer.Parent then return end
     if IsPlayerKiller() then return end
     if not _G.AutoBlockEnabled then return end
+    -- one box per killer at a time; also respect global block cooldown
+    if activeBox[killer] then return end
     local now = os.clock()
-    if now - (lastBoxFire[killer] or 0) < 0.10 then return end
+    if now - (lastBoxFire[killer] or 0) < 0.35 then return end
+    if now - lastGlobalBlock < GLOBAL_BLOCK_COOLDOWN then return end
     lastBoxFire[killer] = now
-    dbg("createBlockBox", killer.Name)
-    NS_makeHitboxAndCheck(killer)
+    activeBox[killer] = true
+    task.spawn(function()
+        NS_makeHitboxAndCheck(killer)
+        -- release after typical box duration
+        task.wait(0.55)
+        activeBox[killer] = nil
+    end)
 end
 
 -- Hooks
@@ -494,10 +481,8 @@ end
 local function tryTrigger(killer, reason)
     if not _G.AutoBlockEnabled or IsPlayerKiller() then return end
     if not blockDistanceOK(killer) then
-        dbg("skip distance", reason, killer and killer.Name)
         return
     end
-    dbg("trigger", reason, killer and killer.Name)
     createBlockBox(killer)
 end
 
@@ -516,7 +501,6 @@ local function tryHookAnimator(killer, animator)
         -- learn id when name matches
         if matched and id then BLOCK_ANIM_IDS[id] = true end
         if not matched then
-            dbg("anim skip", track and track.Name, id)
             return
         end
         tryTrigger(killer, "anim:" .. tostring(track and track.Name))
@@ -572,7 +556,6 @@ local function hookKillerFiltered(killer)
     if killer == (LP and LP.Character) then return end
     if blockHookedKillers[killer] then return end
     blockHookedKillers[killer] = true
-    dbg("hooked killer", killer.Name)
 
     local hum = killer:FindFirstChildOfClass("Humanoid")
     if hum then
@@ -2278,11 +2261,6 @@ ABMainSec:Toggle({
         Settings.AutoBlock = _G.AutoBlockEnabled
         SyncABDetect()
     end
-})
-ABMainSec:Toggle({
-    Title = "Debug Prints",
-    Value = false,
-    Callback = function(v) _G.AutoBlockDebug = v and true or false end
 })
 ABMainSec:Dropdown({
     Title = "Auto Block Type",
