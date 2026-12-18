@@ -1300,18 +1300,34 @@ local function Silent_getRF()
     return candidates[1]
 end
 
+local function Silent_isSurvivor()
+    local c = LocalPlayer.Character
+    if c and c.Parent and c.Parent.Name == "Killers" then return false end
+    if KillerState and KillerState.isKiller then return false end
+    return true
+end
+
 local function Silent_install()
     if Silent.hooked then return true end
+    -- only install when silent aim is actually enabled
+    if not (Silent.crystal or Silent.dusk) then return false end
     local rf = Silent_getRF()
     if not rf then
         task.spawn(function()
             for _ = 1, 25 do
                 task.wait(0.4)
+                if not (Silent.crystal or Silent.dusk) then return end
                 rf = Silent_getRF()
                 if rf then break end
             end
             if rf and not Silent.hooked then Silent_install() end
         end)
+        return false
+    end
+    local function shouldRedirect(kind)
+        if not Silent_isSurvivor() then return false end
+        if kind == "cam" then return Silent.crystal == true end
+        if kind == "mouse" then return Silent.dusk == true end
         return false
     end
     local ok = false
@@ -1321,11 +1337,11 @@ local function Silent_install()
             if type(old) ~= "function" then error("no invoke") end
             hookfunction(old, function(...)
                 local name = ({...})[1]
-                if name == "GetCameraCF" and Silent.crystal and not KillerState.isKiller then
+                if name == "GetCameraCF" and shouldRedirect("cam") then
                     local cf = Silent_aimCamCF()
                     if cf then return cf end
                 end
-                if name == "GetMousePosition" and Silent.dusk and not KillerState.isKiller then
+                if name == "GetMousePosition" and shouldRedirect("mouse") then
                     local p = Silent_aimMousePos()
                     if p then return p end
                 end
@@ -1337,11 +1353,11 @@ local function Silent_install()
         ok = pcall(function()
             local old = rf.OnClientInvoke
             rf.OnClientInvoke = function(name, ...)
-                if name == "GetCameraCF" and Silent.crystal and not KillerState.isKiller then
+                if name == "GetCameraCF" and shouldRedirect("cam") then
                     local cf = Silent_aimCamCF()
                     if cf then return cf end
                 end
-                if name == "GetMousePosition" and Silent.dusk and not KillerState.isKiller then
+                if name == "GetMousePosition" and shouldRedirect("mouse") then
                     local p = Silent_aimMousePos()
                     if p then return p end
                 end
@@ -1352,7 +1368,7 @@ local function Silent_install()
     Silent.hooked = ok
     return ok
 end
-task.defer(Silent_install)
+-- no auto-install on load (was breaking Nos Hunter's Feast by hooking mouse/camera network)
 
 -- Auto 404 / Raging (kept)
 local t5 = { Enabled = false, Range = 30, Cooldown = 5 }
@@ -2041,30 +2057,50 @@ local function Vee_GetBehaviorFolder()
     return s:FindFirstChild("Veeronica")
 end
 local function Vee_GetBehaviorModule()
-    if Vee._behaviorModule then return Vee._behaviorModule end
-    local folder = Vee_GetBehaviorFolder(); if not folder then return nil end
-    local behavior = folder:FindFirstChild("Behavior"); if not behavior then return nil end
-    local ok, m = pcall(function() return require(behavior) end)
-    if ok and type(m) == "table" then Vee._behaviorModule = m; return m end
+    -- only used for SkateControl; avoid require that wipes live trick/highlight state
+    if Vee._behaviorModule and type(Vee._behaviorModule) == "table" then
+        return Vee._behaviorModule
+    end
+    if getgc then
+        local found
+        pcall(function()
+            for _, v in pairs(getgc(true)) do
+                if type(v) == "table" and rawget(v, "Sk8TurnControl") ~= nil then
+                    found = v
+                    break
+                end
+            end
+        end)
+        if found then
+            Vee._behaviorModule = found
+            return found
+        end
+    end
     return nil
 end
 local function Vee_CollectModules()
     local out, seen = {}, {}
-    local behavior = Vee_GetBehaviorModule()
-    if behavior then seen[behavior] = true; table.insert(out, behavior) end
     local folder = Vee_GetBehaviorFolder()
+    -- Config ModuleScript only. Do NOT require Behavior (that stops trick highlights).
     if folder then
         local cfg = folder:FindFirstChild("Config")
         if cfg and cfg:IsA("ModuleScript") then
             local ok, m = pcall(function() return require(cfg) end)
-            if ok and type(m) == "table" and not seen[m] then seen[m] = true; table.insert(out, m) end
+            if ok and type(m) == "table" and not seen[m] then
+                seen[m] = true
+                table.insert(out, m)
+            end
         end
     end
     if getgc then
         pcall(function()
             for _, tt in pairs(getgc(true)) do
-                if type(tt) == "table" and not seen[tt] and rawget(tt, "DisplayName") == "Veeronica" then
-                    seen[tt] = true; table.insert(out, tt)
+                if type(tt) == "table" and not seen[tt] then
+                    -- only real skate-stat tables
+                    if rawget(tt, "Sk8Speed") ~= nil or rawget(tt, "Sk8StaminaCost") ~= nil then
+                        seen[tt] = true
+                        table.insert(out, tt)
+                    end
                 end
             end
         end)
@@ -2072,29 +2108,49 @@ local function Vee_CollectModules()
     Vee._moduleCache = out
     return out
 end
-local function Vee_EnsureCache() if not Vee._moduleCache then Vee_CollectModules() end; return Vee._moduleCache end
+local function Vee_EnsureCache()
+    if not Vee._moduleCache then Vee_CollectModules() end
+    return Vee._moduleCache
+end
 local function Vee_SetAll(key, val)
     local mods = Vee._moduleCache or Vee_EnsureCache()
     for _, m in ipairs(mods) do
-        pcall(function() m[key] = val end)
-        pcall(function() rawset(m, key, val) end)
+        if type(m) == "table" and (rawget(m, key) ~= nil or rawget(m, "Sk8Speed") ~= nil) then
+            pcall(function() m[key] = val end)
+        end
     end
 end
 local function Vee_ApplyStats(force)
-    if force then Vee._moduleCache = nil; Vee._behaviorModule = nil end
+    if force then Vee._moduleCache = nil end
     Vee_EnsureCache()
     if Vee.CustomStats then
-        Vee_SetAll("Sk8Speed", Vee.Sk8Speed); Vee_SetAll("Sk8SpeedExhaust", Vee.Sk8Speed)
-        Vee_SetAll("Sk8StaminaCost", Vee.Sk8StaminaCost); Vee_SetAll("Sk8StaminaMultiplier", Vee.Sk8StaminaCost)
-        Vee_SetAll("Sk8TrickAirborneSpeed", Vee.Sk8TrickAirborneSpeed); Vee_SetAll("Sk8BumpPower", Vee.Sk8BumpPower)
-        Vee_SetAll("Sk8BumpChargedPower", Vee.Sk8BumpPower + 3.1); Vee_SetAll("Sk8TrickStamina", Vee.Sk8TrickStamina)
-        Vee_SetAll("Sk8TrickStaminaNerfed", Vee.Sk8TrickStamina); Vee_SetAll("Sk8TrickCooldown", Vee.Sk8TrickCooldown)
+        Vee_SetAll("Sk8Speed", Vee.Sk8Speed)
+        Vee_SetAll("Sk8SpeedExhaust", Vee.Sk8Speed)
+        Vee_SetAll("Sk8StaminaCost", Vee.Sk8StaminaCost)
+        Vee_SetAll("Sk8StaminaMultiplier", Vee.Sk8StaminaCost)
+        Vee_SetAll("Sk8TrickAirborneSpeed", Vee.Sk8TrickAirborneSpeed)
+        Vee_SetAll("Sk8BumpPower", Vee.Sk8BumpPower)
+        Vee_SetAll("Sk8BumpChargedPower", Vee.Sk8BumpPower + 3.1)
+        Vee_SetAll("Sk8TrickStamina", Vee.Sk8TrickStamina)
+        Vee_SetAll("Sk8TrickStaminaNerfed", Vee.Sk8TrickStamina)
+        Vee_SetAll("Sk8TrickCooldown", Vee.Sk8TrickCooldown)
     else
-        Vee_SetAll("Sk8Speed", 1.15); Vee_SetAll("Sk8SpeedExhaust", 1.15)
-        Vee_SetAll("Sk8StaminaCost", 1.35); Vee_SetAll("Sk8StaminaMultiplier", 1.35)
-        Vee_SetAll("Sk8TrickAirborneSpeed", 1.42); Vee_SetAll("Sk8BumpPower", 11.9)
-        Vee_SetAll("Sk8BumpChargedPower", 15); Vee_SetAll("Sk8TrickStamina", 4)
-        Vee_SetAll("Sk8TrickStaminaNerfed", 4); Vee_SetAll("Sk8TrickCooldown", 1)
+        Vee_SetAll("Sk8Speed", 1.15)
+        Vee_SetAll("Sk8SpeedExhaust", 1.15)
+        Vee_SetAll("Sk8StaminaCost", 1.35)
+        Vee_SetAll("Sk8StaminaMultiplier", 1.35)
+        Vee_SetAll("Sk8TrickAirborneSpeed", 1.42)
+        Vee_SetAll("Sk8BumpPower", 11.9)
+        Vee_SetAll("Sk8BumpChargedPower", 15)
+        Vee_SetAll("Sk8TrickStamina", 4)
+        Vee_SetAll("Sk8TrickStaminaNerfed", 4)
+        Vee_SetAll("Sk8TrickCooldown", 1)
+    end
+    if Vee.AutoTrick then
+        pcall(function()
+            VeerATStop()
+            VeerATStart()
+        end)
     end
 end
 local function Vee_SkateControl(on)
@@ -2450,7 +2506,7 @@ SilentSec:Toggle({
     Title = "Crystal Silent Aim",
     Value = false,
     Callback = function(v)
-        if KillerState.isKiller then Silent.crystal = false; return end
+        if not Silent_isSurvivor() then Silent.crystal = false; return end
         Silent.crystal = v and true or false
         if v then pcall(Silent_install) end
     end
@@ -2461,7 +2517,7 @@ SilentSec:Toggle({
     Title = "Dusekkar Silent Aim",
     Value = false,
     Callback = function(v)
-        if KillerState.isKiller then Silent.dusk = false; return end
+        if not Silent_isSurvivor() then Silent.dusk = false; return end
         Silent.dusk = v and true or false
         if v then pcall(Silent_install) end
     end
