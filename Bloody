@@ -111,8 +111,9 @@ local Settings = {
     GS_ConnectDelay = 0.04,
     GS_GearDelay = 0.05,
     GS_LockDelay = 0.08,
-    HitboxMultiplier = 1,
-    HitboxOffset = 3,
+    HitboxLength = 9,
+    HitboxWidth = 6,
+    HitboxHeight = 7,
     ShowHitboxVisual = true,
     HitboxTransparency = 0.45,
     OutlineTransparency = 0.4,
@@ -380,17 +381,16 @@ local function NS_makeHitboxAndCheck(killerModel)
     if not killerModel or not killerModel.Parent then return end
 
     local hbCfg = NS_getKillerHitbox(killerModel.Name)
-    local m = Settings.HitboxMultiplier or 1
-    local size = Vector3.new(
-        (hbCfg.width or 6) * m,
-        (hbCfg.height or 7) * m,
-        (hbCfg.length or 9) * m
-    )
+    -- user-controlled size; no offset, no multiplier
+    local length = Settings.HitboxLength or hbCfg.length or 9
+    local width  = Settings.HitboxWidth  or hbCfg.width  or 6
+    local height = Settings.HitboxHeight or hbCfg.height or 7
+    -- Size: X=width, Y=height, Z=length (forward)
+    local size = Vector3.new(width, height, length)
     local dura = hbCfg.dura or 0.40
     local life = hbCfg.life or 0.12
-    local offsetVal = hbCfg.offset or Settings.HitboxOffset or 3
 
-    dbg("box start for", killerModel.Name, "size", size, "offset", offsetVal)
+    dbg("box start for", killerModel.Name, "L/W/H", length, width, height)
 
     task.spawn(function()
         local startTime = tick()
@@ -404,12 +404,10 @@ local function NS_makeHitboxAndCheck(killerModel)
             local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
             if not myRoot then break end
 
-            local boxCF = ckr.CFrame * CFrame.new(0, 0, -offsetVal)
+            -- front-only: back face sits on killer HRP, box extends forward (-Z look)
+            local boxCF = ckr.CFrame * CFrame.new(0, 0, -(length * 0.5))
 
-            -- Primary: reliable math check on HRP
             local playerInBox = pointInBox(myRoot.Position, boxCF, size)
-
-            -- Secondary: also test a few character parts if HRP misses
             if not playerInBox and myChar then
                 for _, partName in ipairs({"UpperTorso", "Torso", "Head", "LowerTorso"}) do
                     local p = myChar:FindFirstChild(partName)
@@ -420,7 +418,6 @@ local function NS_makeHitboxAndCheck(killerModel)
                 end
             end
 
-            -- Visual probe
             if Settings.ShowHitboxVisual then
                 local probe = Instance.new("Part")
                 probe.Name = "AutoBlockHitbox_Frame"
@@ -455,7 +452,6 @@ local function NS_makeHitboxAndCheck(killerModel)
             RunService.Heartbeat:Wait()
         end
         dbg("box end", killerModel.Name, "blocked=", blockedOnce)
-        -- unlock character so abilities still work after block
         local c = LP and LP.Character
         local h = c and c:FindFirstChildOfClass("Humanoid")
         if h and not (GH_Aimbot and GH_Aimbot.ActiveLock and GH_Aimbot.ActiveLock.IsActive) then
@@ -1981,48 +1977,31 @@ local function GS_Disable()
 end
 
 -- vee
-local VeerState = { atRunning=false, atMonitors={}, atConn=nil, atRetry=nil }
-local function VeerGetSprintBtn()
+VeerState = { atRunning=false, atMonitors={}, atConn=nil, atRetry=nil }
+function VeerGetSprintBtn()
     local ui = LocalPlayer:FindFirstChild("PlayerGui"); if not ui then return nil end
     local m = ui:FindFirstChild("MainUI"); if not m then return nil end
     return m:FindFirstChild("SprintingButton", true)
 end
-local function VeerTriggerSprint()
-    local fired = false
+function VeerTriggerSprint()
     pcall(function()
         local btn = VeerGetSprintBtn(); if not btn then return end
         if getconnections and btn.MouseButton1Down then
-            local cok, conns = pcall(getconnections, btn.MouseButton1Down)
-            if cok and conns then
-                for _, c in pairs(conns) do
-                    local fok = pcall(function() c.Function() end)
-                    if not fok then fok = pcall(function() c:Fire() end) end
-                    if fok then fired = true; break end
-                end
+            for _, c in pairs(getconnections(btn.MouseButton1Down)) do
+                pcall(function() c.Function() end)
+                return
             end
         end
-        if fired then return end
-        if pcall(function() btn:Activate() end) then fired = true; return end
-        pcall(function()
-            local V = game:GetService("VirtualInputManager")
-            if V and V.SendMouseButtonEvent then
-                local x = btn.AbsolutePosition.X + btn.AbsoluteSize.X / 2
-                local y = btn.AbsolutePosition.Y + btn.AbsoluteSize.Y / 2
-                V:SendMouseButtonEvent(x, y, 0, true, game, 1)
-                task.wait(0.03)
-                V:SendMouseButtonEvent(x, y, 0, false, game, 1)
-            end
-        end)
+        pcall(function() btn:Activate() end)
     end)
-    return fired
 end
-local function VeerATGetFolder()
+function VeerATGetFolder()
     local a = ReplicatedStorage:FindFirstChild("Assets"); if not a then return nil end
     local s = a:FindFirstChild("Survivors"); if not s then return nil end
     local v = s:FindFirstChild("Veeronica"); if not v then return nil end
     return v:FindFirstChild("Behavior")
 end
-local function VeerATMonitor(h)
+function VeerATMonitor(h)
     if not h or VeerState.atMonitors[h] then return end
     local conns, prev = {}, false
     local function check()
@@ -2040,44 +2019,36 @@ local function VeerATMonitor(h)
     end
     pcall(function() table.insert(conns, h:GetPropertyChangedSignal("Adornee"):Connect(check)) end)
     pcall(function() table.insert(conns, h.AncestryChanged:Connect(check)) end)
-    VeerState.atMonitors[h] = conns
+    VeerState.atMonitors[h] = true
     task.spawn(check)
 end
-local function VeerATAttach(f)
+function VeerATAttach(f)
     if not f then return false end
     for _, o in ipairs(f:GetDescendants()) do
         if o:IsA("Highlight") then pcall(VeerATMonitor, o) end
     end
-    if not VeerState.atConn then
-        local ok, conn = pcall(function()
-            return f.DescendantAdded:Connect(function(c) if c:IsA("Highlight") then pcall(VeerATMonitor, c) end end)
-        end)
-        if ok and conn then VeerState.atConn = conn end
-    end
+    if VeerState.atConn then pcall(function() VeerState.atConn:Disconnect() end) end
+    VeerState.atConn = f.DescendantAdded:Connect(function(c)
+        if c:IsA("Highlight") then pcall(VeerATMonitor, c) end
+    end)
     return true
 end
-local function VeerATStart()
+function VeerATStart()
     if VeerState.atRunning then return end
     VeerState.atRunning = true
-    VeerATAttach(VeerATGetFolder())
+    if VeerATAttach(VeerATGetFolder()) then return end
     VeerState.atRetry = task.spawn(function()
         while VeerState.atRunning do
             task.wait(3)
-            if not VeerState.atRunning then break end
-            VeerATAttach(VeerATGetFolder())
+            if VeerATAttach(VeerATGetFolder()) then break end
         end
     end)
 end
-local function VeerATStop()
+function VeerATStop()
     if not VeerState.atRunning then return end
     VeerState.atRunning = false
-    if VeerState.atConn then pcall(function() VeerState.atConn:Disconnect() end); VeerState.atConn = nil end
+    if VeerState.atConn then VeerState.atConn:Disconnect(); VeerState.atConn = nil end
     if VeerState.atRetry then pcall(task.cancel, VeerState.atRetry); VeerState.atRetry = nil end
-    for _, conns in pairs(VeerState.atMonitors) do
-        if type(conns) == "table" then
-            for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-        end
-    end
     VeerState.atMonitors = {}
 end
 
@@ -2324,8 +2295,9 @@ ABMainSec:Dropdown({
 })
 
 local ABHitboxSec = AutoBlockTab:Section({ Title = "Hitbox", Icon = "box", Opened = true })
-ABHitboxSec:Slider({ Title = "Hitbox Multiplier", Value = { Min = 0.5, Max = 3, Default = 1 }, Step = 0.1, Callback = function(v) Settings.HitboxMultiplier = v end })
-ABHitboxSec:Slider({ Title = "Hitbox Offset", Value = { Min = 1, Max = 10, Default = 3 }, Step = 0.5, Callback = function(v) Settings.HitboxOffset = v end })
+ABHitboxSec:Slider({ Title = "Length", Value = { Min = 2, Max = 20, Default = 9 }, Step = 0.5, Callback = function(v) Settings.HitboxLength = v end })
+ABHitboxSec:Slider({ Title = "Width", Value = { Min = 2, Max = 16, Default = 6 }, Step = 0.5, Callback = function(v) Settings.HitboxWidth = v end })
+ABHitboxSec:Slider({ Title = "Height", Value = { Min = 2, Max = 16, Default = 7 }, Step = 0.5, Callback = function(v) Settings.HitboxHeight = v end })
 ABHitboxSec:Toggle({ Title = "Show Hitbox Visual", Value = true, Callback = function(v) Settings.ShowHitboxVisual = v end })
 ABHitboxSec:Slider({ Title = "Hitbox Transparency", Value = { Min = 0, Max = 1, Default = 0.45 }, Step = 0.05, Callback = function(v) Settings.HitboxTransparency = v end })
 ABHitboxSec:Slider({ Title = "Block Range", Value = { Min = 10, Max = 60, Default = 28 }, Step = 1, Callback = function(v) _G.VortexBlockRange = v end })
