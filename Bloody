@@ -2191,11 +2191,189 @@ task.spawn(function()
 end)
 
 
+-- Two Time backstab place (anim-id triggered)
+local TT = {
+    enabled = false,
+    startDelay = 0.007,
+    duration = 1.35,
+    behind = 3.45,
+    running = false,
+    connections = {},
+    animConn = nil,
+    charConn = nil,
+}
+
+local TT_STAB_IDS = {
+    ["106086955212611"] = true,
+    ["100725497418533"] = true,
+}
+local TT_CROUCH_IDS = {
+    ["89448354637442"] = true,
+    ["107640065977686"] = true,
+}
+
+local function TT_isStabAnim(track)
+    local id
+    pcall(function()
+        id = tostring(track.Animation and track.Animation.AnimationId or ""):match("%d+")
+    end)
+    if not id then return false end
+    return TT_STAB_IDS[id] == true or TT_CROUCH_IDS[id] == true
+end
+
+local function TT_getRoot()
+    local char = LocalPlayer.Character
+    return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function TT_getNearestKiller()
+    local myRoot = TT_getRoot()
+    if not myRoot then return nil end
+    local nearest, shortest = nil, math.huge
+    local function check(model)
+        if not model or not model:IsA("Model") then return end
+        if model == LocalPlayer.Character then return end
+        local root = model:FindFirstChild("HumanoidRootPart")
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        if root and hum and hum.Health > 0 then
+            local d = (myRoot.Position - root.Position).Magnitude
+            if d < shortest then
+                shortest = d
+                nearest = model
+            end
+        end
+    end
+    local pf = Workspace:FindFirstChild("Players")
+    local kf = pf and pf:FindFirstChild("Killers")
+    if kf then
+        for _, k in ipairs(kf:GetChildren()) do
+            check(k)
+        end
+    end
+    return nearest
+end
+
+local function TT_cleanup()
+    for _, conn in ipairs(TT.connections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    TT.connections = {}
+    TT.running = false
+end
+
+local function TT_runPlaceSequence()
+    if not TT.enabled or TT.running then return end
+    if KillerState and KillerState.isKiller then return end
+    TT.running = true
+
+    local character = LocalPlayer.Character
+    if not character then TT_cleanup(); return end
+    local hrp = character:FindFirstChild("HumanoidRootPart")
+    if not hrp then TT_cleanup(); return end
+
+    task.wait(TT.startDelay)
+    if not character.Parent then TT_cleanup(); return end
+
+    local killer = TT_getNearestKiller()
+    if not killer then TT_cleanup(); return end
+
+    local place = Instance.new("Part")
+    place.Name = "Doey_TT_place"
+    place.Size = Vector3.new(5.5, 5.5, 5.5)
+    place.Transparency = 1
+    place.CanCollide = false
+    place.Anchored = true
+    place.Massless = true
+    place.Parent = character
+
+    local originalPrimary = character.PrimaryPart
+    character.PrimaryPart = place
+
+    local startTime = os.clock()
+
+    local function forceStick()
+        if not character.Parent or not place.Parent or os.clock() - startTime > TT.duration then
+            TT_cleanup()
+            if place and place.Parent then place:Destroy() end
+            if character and character.Parent then
+                local root = character:FindFirstChild("HumanoidRootPart")
+                if root then
+                    character.PrimaryPart = root
+                    root.AssemblyLinearVelocity = Vector3.zero
+                    root.AssemblyAngularVelocity = Vector3.zero
+                elseif originalPrimary and originalPrimary.Parent then
+                    character.PrimaryPart = originalPrimary
+                end
+            end
+            return
+        end
+
+        local killerHrp = killer and killer:FindFirstChild("HumanoidRootPart")
+        local hum = killer and killer:FindFirstChildOfClass("Humanoid")
+        if killerHrp and hum and hum.Health > 0 then
+            place.CFrame = killerHrp.CFrame * CFrame.new(0, 0, TT.behind)
+            place.AssemblyLinearVelocity = Vector3.zero
+            place.AssemblyAngularVelocity = Vector3.zero
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+        else
+            killer = TT_getNearestKiller()
+        end
+    end
+
+    table.insert(TT.connections, RunService.PreRender:Connect(forceStick))
+    table.insert(TT.connections, RunService.Heartbeat:Connect(forceStick))
+    table.insert(TT.connections, RunService.Stepped:Connect(forceStick))
+    table.insert(TT.connections, RunService.RenderStepped:Connect(forceStick))
+end
+
+local function TT_onAnim(track)
+    if not TT.enabled or TT.running then return end
+    if not TT_isStabAnim(track) then return end
+    task.spawn(TT_runPlaceSequence)
+end
+
+local function TT_attachCharacter(char)
+    if TT.animConn then pcall(function() TT.animConn:Disconnect() end); TT.animConn = nil end
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+    if not hum then return end
+    local animator = hum:FindFirstChildOfClass("Animator")
+    if not animator then
+        pcall(function() animator = hum:WaitForChild("Animator", 3) end)
+    end
+    if not animator then return end
+    TT.animConn = animator.AnimationPlayed:Connect(function(track)
+        pcall(TT_onAnim, track)
+    end)
+end
+
+local function TT_Start()
+    TT.enabled = true
+    local char = LocalPlayer.Character
+    if char then TT_attachCharacter(char) end
+    if not TT.charConn then
+        TT.charConn = LocalPlayer.CharacterAdded:Connect(function(c)
+            TT_cleanup()
+            task.wait(0.3)
+            if TT.enabled then TT_attachCharacter(c) end
+        end)
+    end
+end
+
+local function TT_Stop()
+    TT.enabled = false
+    TT_cleanup()
+    if TT.animConn then pcall(function() TT.animConn:Disconnect() end); TT.animConn = nil end
+end
+
+
 -- ui
 local VisualTab = Window:Tab({ Title = "Visual", Icon = "eye" })
 local StaminaTab = Window:Tab({ Title = "Stamina", Icon = "zap" })
 local AutoBlockTab = Window:Tab({ Title = "Auto Block", Icon = "shield" })
-local VeeTab = Window:Tab({ Title = "Vee", Icon = "user" })
+local SurvivorTab = Window:Tab({ Title = "Survivor", Icon = "user" })
+local TwoTimeTab = Window:Tab({ Title = "Two Time", Icon = "swords" })
 local AimbotTab = Window:Tab({ Title = "Aimbot", Icon = "crosshair" })
 local KillerTab = Window:Tab({ Title = "Killer", Icon = "skull" })
 local GenTab = Window:Tab({ Title = "Gen", Icon = "wrench" })
@@ -2352,8 +2530,8 @@ local ParrySec = AutoBlockTab:Section({ Title = "Auto Parry", Icon = "swords", O
 ParrySec:Toggle({ Title = "Enable Auto Parry", Value = false, Callback = function(v) AutoParry.Enabled = v end })
 ParrySec:Slider({ Title = "Parry Delay", Value = { Min = 0, Max = 5, Default = 2 }, Step = 0.1, Callback = function(v) AutoParry.Delay = v end })
 
--- vee tab
-local VeeMain = VeeTab:Section({ Title = "Veeronica", Icon = "user", Opened = true })
+-- survivor
+local VeeMain = SurvivorTab:Section({ Title = "Vee", Icon = "user", Opened = true })
 VeeMain:Toggle({
     Title = "Auto Trick",
     Value = false,
@@ -2378,13 +2556,41 @@ VeeMain:Toggle({
         Vee_ApplyStats(true)
     end
 })
-local VeeStats = VeeTab:Section({ Title = "Sk8 Stats", Icon = "gauge", Opened = false })
+local VeeStats = SurvivorTab:Section({ Title = "Vee Sk8 Stats", Icon = "gauge", Opened = false })
 VeeStats:Slider({ Title = "Sk8 Speed", Value = { Min = 0.5, Max = 3, Default = 1.15 }, Step = 0.05, Callback = function(v) Vee.Sk8Speed = v; if Vee.CustomStats then Vee_ApplyStats() end end })
 VeeStats:Slider({ Title = "Sk8 Stamina Cost", Value = { Min = 0, Max = 5, Default = 1.35 }, Step = 0.05, Callback = function(v) Vee.Sk8StaminaCost = v; if Vee.CustomStats then Vee_ApplyStats() end end })
 VeeStats:Slider({ Title = "Trick Airborne Speed", Value = { Min = 0.5, Max = 3, Default = 1.42 }, Step = 0.05, Callback = function(v) Vee.Sk8TrickAirborneSpeed = v; if Vee.CustomStats then Vee_ApplyStats() end end })
 VeeStats:Slider({ Title = "Bump Power", Value = { Min = 1, Max = 30, Default = 11.9 }, Step = 0.1, Callback = function(v) Vee.Sk8BumpPower = v; if Vee.CustomStats then Vee_ApplyStats() end end })
 VeeStats:Slider({ Title = "Trick Stamina", Value = { Min = 0, Max = 20, Default = 4 }, Step = 0.5, Callback = function(v) Vee.Sk8TrickStamina = v; if Vee.CustomStats then Vee_ApplyStats() end end })
 VeeStats:Slider({ Title = "Trick Cooldown", Value = { Min = 0, Max = 5, Default = 1 }, Step = 0.05, Callback = function(v) Vee.Sk8TrickCooldown = v; if Vee.CustomStats then Vee_ApplyStats() end end })
+
+-- two time
+local TTSec = TwoTimeTab:Section({ Title = "Two Time", Icon = "swords", Opened = true })
+TTSec:Toggle({
+    Title = "Enable Backstab Place",
+    Value = false,
+    Callback = function(v)
+        if v then TT_Start() else TT_Stop() end
+    end
+})
+TTSec:Slider({
+    Title = "Start Delay",
+    Value = { Min = 0, Max = 0.2, Default = 0.007 },
+    Step = 0.001,
+    Callback = function(v) TT.startDelay = v end
+})
+TTSec:Slider({
+    Title = "Duration",
+    Value = { Min = 0.3, Max = 3, Default = 1.35 },
+    Step = 0.05,
+    Callback = function(v) TT.duration = v end
+})
+TTSec:Slider({
+    Title = "Behind Distance",
+    Value = { Min = 1, Max = 8, Default = 3.45 },
+    Step = 0.05,
+    Callback = function(v) TT.behind = v end
+})
 
 -- aimbot
 local AimMainSec = AimbotTab:Section({ Title = "Aimbot", Icon = "crosshair", Opened = true })
@@ -2577,6 +2783,7 @@ CameraSec:Button({
         pcall(HDT_StopWatcher)
         pcall(GH_Aimbot_Stop)
         pcall(VeerATStop)
+        pcall(TT_Stop)
         pcall(GS_Disable)
         pcall(function() Window:Close() end)
     end
