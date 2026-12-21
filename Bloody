@@ -196,11 +196,11 @@ end
 local Settings = {
     AutoBlock = false,
     GS_Enabled = false,
-    GS_StartDelay = 0.15,
-    GS_FlowDelay = 0.03,
-    GS_ConnectDelay = 0.04,
-    GS_GearDelay = 0.05,
-    GS_LockDelay = 0.08,
+    GS_StartDelay = 0.25,
+    GS_FlowDelay = 0.12,
+    GS_ConnectDelay = 0.12,
+    GS_GearDelay = 0.10,
+    GS_LockDelay = 0.15,
     HitboxLength = 9,
     HitboxWidth = 6,
     HitboxHeight = 7,
@@ -1651,251 +1651,231 @@ RunService.Heartbeat:Connect(function()
     end
 end)
 
--- ESP (kept)
-local ESP_Settings = {
-    killerESP = false, survivorESP = false,
-    killerColor = Color3.fromRGB(255, 100, 100),
-    survivorColor = Color3.fromRGB(100, 255, 100),
+-- ESP (Guesting Hub style: highlight + nametag, progress on gens)
+local ESP = {
+    killers = false,
+    survivors = false,
+    generators = false,
+    items = false,
+    traps = false,
+    genFill = true,
+    genOutline = true,
+    genGreenDone = true,
+    colors = {
+        killers = Color3.fromRGB(255, 80, 80),
+        survivors = Color3.fromRGB(80, 255, 120),
+        generators = Color3.fromRGB(200, 120, 255),
+        items = Color3.fromRGB(255, 220, 80),
+        traps = Color3.fromRGB(255, 100, 255),
+    },
+    cache = {}, -- [model] = { hl, billboard, kind }
 }
 
-local function createPlayerESP(model, espColor)
-    if model:FindFirstChild("Doey_Highlight") then return end
-    if not model:FindFirstChild("HumanoidRootPart") then return end
-    local highlight = Instance.new("Highlight", model)
-    highlight.Name = "Doey_Highlight"
-    highlight.Adornee = model
-    highlight.FillColor = espColor
-    highlight.OutlineColor = espColor
-    highlight.FillTransparency = 0.7
-    highlight.OutlineTransparency = 0.3
-end
-
-local function updateESP()
-    local pf = Workspace:FindFirstChild("Players")
-    if not pf then return end
-    local killersFolder = pf:FindFirstChild("Killers")
-    local survivorsFolder = pf:FindFirstChild("Survivors")
-    if killersFolder then
-        for _, killer in ipairs(killersFolder:GetChildren()) do
-            if killer:IsA("Model") and killer ~= LocalPlayer.Character then
-                if ESP_Settings.killerESP then createPlayerESP(killer, ESP_Settings.killerColor)
-                else local hl = killer:FindFirstChild("Doey_Highlight"); if hl then hl:Destroy() end end
-            end
-        end
+local function ESP_clearOne(model)
+    local e = ESP.cache[model]
+    if e then
+        pcall(function() if e.hl then e.hl:Destroy() end end)
+        pcall(function() if e.bb then e.bb:Destroy() end end)
+        ESP.cache[model] = nil
     end
-    if survivorsFolder then
-        for _, survivor in ipairs(survivorsFolder:GetChildren()) do
-            if survivor:IsA("Model") and survivor ~= LocalPlayer.Character then
-                if ESP_Settings.survivorESP then createPlayerESP(survivor, ESP_Settings.survivorColor)
-                else local hl = survivor:FindFirstChild("Doey_Highlight"); if hl then hl:Destroy() end end
-            end
+    if model then
+        for _, name in ipairs({"Doey_ESPHighlight", "Doey_ESPBillboard", "Doey_Highlight", "Doey_ObjectHighlight", "Doey_ObjectBillboard", "iskiddedfromneptz", "nametag", "ESPHighlight", "ESPBillboard"}) do
+            local c = model:FindFirstChild(name)
+            if c then pcall(function() c:Destroy() end) end
         end
     end
 end
 
-task.spawn(function()
-    while task.wait(0.75) do
-        if ESP_Settings.killerESP or ESP_Settings.survivorESP then pcall(updateESP) end
+local function ESP_clearKind(kind)
+    for model, e in pairs(ESP.cache) do
+        if e.kind == kind then
+            ESP_clearOne(model)
+        end
     end
-end)
-
-local ObjectESPData = {}
-local DummyNames = {
-    "PizzaDeliveryRig","Mafiaso1","Mafiaso2","Builderman","Elliot",
-    "ShedletskyCORRUPT","ChancecORRUPT","ChanceCORRUPT","Mafia1","Mafia2",
-    "Mafia3","Mafia4","Mafia5","Mafia6","Mafia7","Mafia8","Mafia9",
-    "GreenGuy","RedGuy","BlueGuy","PurpleGuy","PinkGuy","YellowGuy","OrangeGuy","GreyGuy"
-}
-local ESPSettings = {
-    generatorESP=false, itemESP=false, pizzaEsp=false, pizzaDeliveryEsp=false,
-    zombieEsp=false, taphTripwireEsp=false, tripMineEsp=false, twoTimeRespawnEsp=false,
-    graffitiEsp=false,
-    generatorColor=Color3.fromRGB(200,100,200), itemColor=Color3.fromRGB(200,200,0),
-    pizzaColor=Color3.fromRGB(200,150,0), pizzaDeliveryColor=Color3.fromRGB(200,100,100),
-    zombieColor=Color3.fromRGB(200,100,100), taphTripwireColor=Color3.fromRGB(100,0,100),
-    tripMineColor=Color3.fromRGB(255,0,255), twoTimeRespawnColor=Color3.fromRGB(0,150,200),
-    graffitiColor=Color3.fromRGB(255,255,255),
-    limitDistance=false, maxDistance=150,
-    azureGroundBulbESP=false, azureVineESP=false,
-    azureGroundBulbColor=Color3.fromRGB(0,255,200), azureVineColor=Color3.fromRGB(200,0,255),
-}
-
-local Camera = Workspace.CurrentCamera
-local MapFolder = nil
-local function updateMapFolder()
-    MapFolder = nil
-    local mapObj = Workspace:FindFirstChild("Map")
-    if not mapObj then return end
-    MapFolder = mapObj:FindFirstChild("Ingame") or mapObj
 end
-updateMapFolder()
-Workspace.ChildAdded:Connect(function() task.defer(updateMapFolder) end)
-Workspace.ChildRemoved:Connect(function() task.defer(updateMapFolder) end)
 
-local function GetGeneratorPart(model)
+local function ESP_getAdornee(model)
     if not model then return nil end
-    local instances = model:FindFirstChild("Instances")
-    if instances then
-        local generator = instances:FindFirstChild("Generator")
-        if generator then
-            local cube = generator:FindFirstChild("Cube.003")
-            if cube and cube:IsA("BasePart") then return cube end
-            for _, v in ipairs(generator:GetDescendants()) do if v:IsA("BasePart") then return v end end
+    if model:IsA("BasePart") then return model end
+    return model:FindFirstChild("HumanoidRootPart")
+        or model:FindFirstChild("ItemRoot")
+        or model.PrimaryPart
+        or model:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function ESP_apply(model, kind, color, label, fillT)
+    if not model or not model.Parent then return end
+    local adornee = ESP_getAdornee(model)
+    if not adornee then return end
+    fillT = fillT or 0.55
+
+    local entry = ESP.cache[model]
+    if entry and entry.hl and entry.hl.Parent then
+        entry.hl.FillColor = color
+        entry.hl.OutlineColor = color
+        entry.hl.FillTransparency = fillT
+        entry.hl.Enabled = true
+        if entry.bb and entry.bb.Parent then
+            local tl = entry.bb:FindFirstChild("TextLabel")
+            if tl then
+                tl.Text = label or kind
+                tl.TextColor3 = color
+            end
+            entry.bb.Adornee = adornee
         end
+        entry.kind = kind
+        return
     end
-    for _, v in ipairs(model:GetDescendants()) do
-        if v:IsA("BasePart") and v.Name:lower():find("cube") then return v end
-    end
-    for _, v in ipairs(model:GetDescendants()) do if v:IsA("BasePart") then return v end end
-    return nil
+
+    local hl = Instance.new("Highlight")
+    hl.Name = "Doey_ESPHighlight"
+    hl.Adornee = model:IsA("Model") and model or adornee
+    hl.FillColor = color
+    hl.OutlineColor = color
+    hl.FillTransparency = fillT
+    hl.OutlineTransparency = 0.2
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Parent = model:IsA("Model") and model or adornee
+
+    local bb = Instance.new("BillboardGui")
+    bb.Name = "Doey_ESPBillboard"
+    bb.Adornee = adornee
+    bb.Size = UDim2.new(0, 180, 0, 40)
+    bb.StudsOffset = Vector3.new(0, 3.2, 0)
+    bb.AlwaysOnTop = true
+    bb.Parent = model:IsA("Model") and model or adornee
+
+    local tl = Instance.new("TextLabel")
+    tl.Size = UDim2.new(1, 0, 1, 0)
+    tl.BackgroundTransparency = 1
+    tl.Text = label or kind
+    tl.TextColor3 = color
+    tl.TextStrokeTransparency = 0.5
+    tl.Font = Enum.Font.GothamBold
+    tl.TextSize = 12
+    tl.Parent = bb
+
+    ESP.cache[model] = { hl = hl, bb = bb, kind = kind }
 end
 
-local function CreateObjectESP(model, espColor, isGenerator, isItem, isPizza, isPizzaDelivery, isZombie, isTaph, isTripMine, isRespawn, isGraffiti, displayText)
-    if not model or model:FindFirstChild("Doey_ObjectHighlight") then return end
-    if isGenerator and model:FindFirstChild("Progress") and model.Progress.Value == 100 then return end
-    local targetPart
-    if isGenerator then targetPart = GetGeneratorPart(model)
-    elseif isItem then targetPart = model:FindFirstChild("ItemRoot")
-    elseif isPizza or isPizzaDelivery or isZombie or isGraffiti then
-        targetPart = model:IsA("BasePart") and model or model:FindFirstChildWhichIsA("BasePart", true)
-    elseif isTaph or isTripMine or isRespawn then
-        targetPart = model:IsA("Model") and (GetGeneratorPart(model) or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)) or model
-    else return end
-    if not targetPart then return end
-    local highlight = Instance.new("Highlight", model)
-    highlight.Name = "Doey_ObjectHighlight"; highlight.Adornee = model
-    highlight.FillColor = espColor; highlight.OutlineColor = espColor
-    highlight.FillTransparency = 0.7; highlight.OutlineTransparency = 0.3
-    local billboard = Instance.new("BillboardGui", model)
-    billboard.Name = "Doey_ObjectBillboard"; billboard.Adornee = targetPart
-    billboard.Size = UDim2.new(0, 120, 0, 50); billboard.StudsOffset = Vector3.new(0, 4, 0); billboard.AlwaysOnTop = true
-    local textLabel = Instance.new("TextLabel", billboard)
-    textLabel.Size = UDim2.new(1, 0, 1, 0); textLabel.BackgroundTransparency = 1
-    textLabel.Text = displayText or model:GetAttribute("Type") or model.Name
-    textLabel.Font = Enum.Font.Jura; textLabel.TextColor3 = espColor; textLabel.TextSize = 8; textLabel.TextStrokeTransparency = 0.6
-    table.insert(ObjectESPData, { model = model, highlight = highlight, billboard = billboard })
-end
-
-local function RemoveObjectESP(model)
-    if not model then return end
-    for i = #ObjectESPData, 1, -1 do
-        if ObjectESPData[i].model == model then table.remove(ObjectESPData, i) end
+local function ESP_genProgress(model)
+    local prog = model and model:FindFirstChild("Progress")
+    if prog and prog:IsA("NumberValue") then
+        return math.clamp(math.floor(prog.Value + 0.5), 0, 100)
     end
-    pcall(function()
-        if model:FindFirstChild("Doey_ObjectHighlight") then model.Doey_ObjectHighlight:Destroy() end
-        if model:FindFirstChild("Doey_ObjectBillboard") then model.Doey_ObjectBillboard:Destroy() end
-    end)
+    return 0
 end
 
-local function updateObjectsESP()
-    updateMapFolder()
-    local roots, seenRoot = {}, {}
-    local function addRoot(r)
-        if r and not seenRoot[r] then
-            seenRoot[r] = true
-            roots[#roots + 1] = r
+local function ESP_scan()
+    -- Killers / Survivors
+    local pf = Workspace:FindFirstChild("Players")
+    local kf = pf and pf:FindFirstChild("Killers")
+    local sf = pf and pf:FindFirstChild("Survivors")
+
+    if ESP.killers and kf then
+        for _, m in ipairs(kf:GetChildren()) do
+            if m:IsA("Model") and m ~= LocalPlayer.Character then
+                ESP_apply(m, "killers", ESP.colors.killers, m.Name, 0.5)
+            end
         end
+    elseif not ESP.killers then
+        ESP_clearKind("killers")
     end
-    addRoot(MapFolder)
-    local mapObj = Workspace:FindFirstChild("Map")
-    if mapObj then
-        addRoot(mapObj)
-        local ing = mapObj:FindFirstChild("Ingame")
-        addRoot(ing)
-        if ing then addRoot(ing:FindFirstChild("Map")) end
-        addRoot(mapObj:FindFirstChild("Map"))
+
+    if ESP.survivors and sf then
+        for _, m in ipairs(sf:GetChildren()) do
+            if m:IsA("Model") and m ~= LocalPlayer.Character then
+                ESP_apply(m, "survivors", ESP.colors.survivors, m.Name, 0.55)
+            end
+        end
+    elseif not ESP.survivors then
+        ESP_clearKind("survivors")
     end
-    addRoot(Workspace:FindFirstChild("Ingame"))
 
-    if #roots == 0 then return end
+    -- Map objects
+    local roots = {}
+    local map = Workspace:FindFirstChild("Map")
+    if map then
+        table.insert(roots, map)
+        local ing = map:FindFirstChild("Ingame")
+        if ing then table.insert(roots, ing) end
+    end
+    local ing2 = Workspace:FindFirstChild("Ingame")
+    if ing2 then table.insert(roots, ing2) end
 
-    local scanned = {}
+    local seen = {}
     local function visit(obj)
-        if scanned[obj] then return end
-        scanned[obj] = true
+        if seen[obj] then return end
+        seen[obj] = true
 
-        if obj:IsA("Model") then
-            local ln = string.lower(obj.Name)
-            if ln:find("generator", 1, true) and obj.Name ~= "FakeGenerator" then
-                local progress = obj:FindFirstChild("Progress")
-                local done = progress and progress:IsA("NumberValue") and progress.Value >= 100
-                if ESPSettings.generatorESP and not done and not obj:FindFirstChild("Doey_ObjectHighlight") then
-                    CreateObjectESP(obj, ESPSettings.generatorColor, true)
-                elseif (not ESPSettings.generatorESP) or done then
-                    RemoveObjectESP(obj)
-                end
+        if ESP.generators and obj:IsA("Model") and obj.Name == "Generator" then
+            local pct = ESP_genProgress(obj)
+            local col = ESP.colors.generators
+            if ESP.genGreenDone and pct >= 100 then
+                col = Color3.fromRGB(0, 255, 80)
             end
-            if table.find(DummyNames, obj.Name) then
-                if ESPSettings.pizzaDeliveryEsp and not obj:FindFirstChild("Doey_ObjectHighlight") then
-                    CreateObjectESP(obj, ESPSettings.pizzaDeliveryColor, false, false, false, true)
-                elseif not ESPSettings.pizzaDeliveryEsp then RemoveObjectESP(obj) end
+            local label = string.format("Generator (%d%%)", pct)
+            ESP_apply(obj, "generators", col, label, ESP.genFill and 0.55 or 1)
+            local e = ESP.cache[obj]
+            if e and e.hl then
+                e.hl.OutlineTransparency = ESP.genOutline and 0.15 or 1
+                if not ESP.genFill then e.hl.FillTransparency = 1 end
             end
-            if obj.Name == "1x1x1x1Zombie" then
-                if ESPSettings.zombieEsp and not obj:FindFirstChild("Doey_ObjectHighlight") then
-                    CreateObjectESP(obj, ESPSettings.zombieColor, false, false, false, false, true)
-                elseif not ESPSettings.zombieEsp then RemoveObjectESP(obj) end
-            end
-            if string.find(obj.Name, "TaphTripwire", 1, true) then
-                if ESPSettings.taphTripwireEsp and not obj:FindFirstChild("Doey_ObjectHighlight") then
-                    CreateObjectESP(obj, ESPSettings.taphTripwireColor, false, false, false, false, false, true)
-                elseif not ESPSettings.taphTripwireEsp then RemoveObjectESP(obj) end
-            end
-            if obj.Name == "SubspaceTripmine" then
-                if ESPSettings.tripMineEsp and not obj:FindFirstChild("Doey_ObjectHighlight") then
-                    CreateObjectESP(obj, ESPSettings.tripMineColor, false, false, false, false, false, false, true)
-                elseif not ESPSettings.tripMineEsp then RemoveObjectESP(obj) end
-            end
-            if string.find(obj.Name, "Respawn", 1, true) or string.find(obj.Name, "TwoTime", 1, true) then
-                if ESPSettings.twoTimeRespawnEsp and not obj:FindFirstChild("Doey_ObjectHighlight") then
-                    CreateObjectESP(obj, ESPSettings.twoTimeRespawnColor, false, false, false, false, false, false, false, true)
-                elseif not ESPSettings.twoTimeRespawnEsp then RemoveObjectESP(obj) end
-            end
-            if ln:find("bulb", 1, true) then
-                if ESPSettings.azureGroundBulbESP and not obj:FindFirstChild("Doey_ObjectHighlight") then
-                    CreateObjectESP(obj, ESPSettings.azureGroundBulbColor, false, false, true)
-                elseif not ESPSettings.azureGroundBulbESP then RemoveObjectESP(obj) end
-            end
-            if ln:find("vine", 1, true) then
-                if ESPSettings.azureVineESP and not obj:FindFirstChild("Doey_ObjectHighlight") then
-                    CreateObjectESP(obj, ESPSettings.azureVineColor, false, false, true)
-                elseif not ESPSettings.azureVineESP then RemoveObjectESP(obj) end
-            end
+            return
         end
 
-        if obj.Name == "ItemRoot" and obj.Parent and obj.Parent:IsA("Model") then
-            local itemModel = obj.Parent
-            if ESPSettings.itemESP and not itemModel:FindFirstChild("Doey_ObjectHighlight") then
-                CreateObjectESP(itemModel, ESPSettings.itemColor, false, true)
-            elseif not ESPSettings.itemESP then RemoveObjectESP(itemModel) end
+        if ESP.items and obj.Name == "ItemRoot" and obj.Parent and obj.Parent:IsA("Model") then
+            local m = obj.Parent
+            ESP_apply(m, "items", ESP.colors.items, m:GetAttribute("Type") or m.Name, 0.5)
+            return
         end
-        if obj.Name == "Pizza" then
-            if ESPSettings.pizzaEsp and not obj:FindFirstChild("Doey_ObjectHighlight") then
-                CreateObjectESP(obj, ESPSettings.pizzaColor, false, false, true)
-            elseif not ESPSettings.pizzaEsp then RemoveObjectESP(obj) end
-        end
-        if obj.Name == "GraffitiCL" then
-            if ESPSettings.graffitiEsp and not obj:FindFirstChild("Doey_ObjectHighlight") then
-                CreateObjectESP(obj, ESPSettings.graffitiColor, false, false, false, false, false, false, false, false, true)
-            elseif not ESPSettings.graffitiEsp then RemoveObjectESP(obj) end
+
+        if ESP.traps then
+            local n = obj.Name
+            if n == "Shadow" or n == "VineModel" or n == "GroundBulbModel"
+                or n == "1x1x1x1Zombie" or n == "PizzaDeliveryRig"
+                or n == "SubspaceTripmine" or string.find(n, "TaphTripwire", 1, true)
+                or string.find(n, "Respawn", 1, true) then
+                ESP_apply(obj, "traps", ESP.colors.traps, n, 0.45)
+            end
         end
     end
 
-    for _, root in ipairs(roots) do
-        pcall(function()
-            for _, obj in ipairs(root:GetDescendants()) do visit(obj) end
-            for _, obj in ipairs(root:GetChildren()) do visit(obj) end
-        end)
+    if ESP.generators or ESP.items or ESP.traps then
+        for _, root in ipairs(roots) do
+            pcall(function()
+                for _, d in ipairs(root:GetDescendants()) do visit(d) end
+            end)
+        end
+    else
+        ESP_clearKind("generators")
+        ESP_clearKind("items")
+        ESP_clearKind("traps")
+    end
+
+    -- prune dead
+    for model, e in pairs(ESP.cache) do
+        if not model or not model.Parent then
+            ESP_clearOne(model)
+        elseif e.kind == "killers" and not ESP.killers then
+            ESP_clearOne(model)
+        elseif e.kind == "survivors" and not ESP.survivors then
+            ESP_clearOne(model)
+        elseif e.kind == "generators" and not ESP.generators then
+            ESP_clearOne(model)
+        elseif e.kind == "items" and not ESP.items then
+            ESP_clearOne(model)
+        elseif e.kind == "traps" and not ESP.traps then
+            ESP_clearOne(model)
+        end
     end
 end
 
 task.spawn(function()
-    while task.wait(1.0) do
-        if not Camera then Camera = Workspace.CurrentCamera end
-        local any = ESPSettings.generatorESP or ESPSettings.itemESP or ESPSettings.pizzaEsp
-            or ESPSettings.pizzaDeliveryEsp or ESPSettings.zombieEsp or ESPSettings.taphTripwireEsp
-            or ESPSettings.tripMineEsp or ESPSettings.twoTimeRespawnEsp or ESPSettings.graffitiEsp
-            or ESPSettings.azureGroundBulbESP or ESPSettings.azureVineESP
-        if any then pcall(updateObjectsESP) end
+    while task.wait(0.6) do
+        if ESP.killers or ESP.survivors or ESP.generators or ESP.items or ESP.traps then
+            pcall(ESP_scan)
+        end
     end
 end)
 
@@ -2071,6 +2051,27 @@ local function gs_loadModules()
     return GSM.flow and GSM.gear and GSM.connect and GSM.lock and GSM.flowBoard and GSM.lockBoard
 end
 
+local function gs_num(v, default)
+    if type(v) == "table" then
+        v = v.Default or v.Value or v[1]
+    end
+    local n = tonumber(v)
+    if not n or n ~= n or n < 0 then return default end
+    return n
+end
+
+-- Always read LIVE slider values so speed matches what the user set
+local function gs_getDelay(key, default)
+    return gs_num(Settings[key], default)
+end
+
+local function gs_waitDelay(key, default)
+    local t = gs_getDelay(key, default)
+    if t > 0 then
+        task.wait(t)
+    end
+end
+
 local function gs_isEnabled()
     return Settings.GS_Enabled == true
 end
@@ -2090,7 +2091,7 @@ local function gs_waitForSolver(object, gen)
     end
     if not (object and not object.Ended and gs_isEnabled()) then return false end
     local started = os.clock()
-    local delay = Settings.GS_StartDelay or 0.15
+    local delay = gs_getDelay("GS_StartDelay", 0.15)
     while object and not object.Ended and gs_isEnabled() and os.clock() - started < delay do
         task.wait(0.05)
         if gen ~= GS.generation then return false end
@@ -2250,7 +2251,7 @@ local function gs_install()
                 task.spawn(function()
                     local ok, err = pcall(function()
                         if not gs_waitForSolver(object, gen) then return end
-                        task.wait(Settings.GS_FlowDelay or 0.03)
+                        gs_waitDelay("GS_FlowDelay", 0.03)
                         local paths = gs_solveFlowBoard(board, GSM.flowBoard)
                         if not paths then return end
                         for color, path in pairs(paths) do
@@ -2258,16 +2259,16 @@ local function gs_install()
                             if type(path) == "table" and path[1] then
                             local drawing = board:Begin(path[1])
                             if renderer and renderer.Render then renderer:Render() end
-                            task.wait(Settings.GS_FlowDelay or 0.03)
+                            gs_waitDelay("GS_FlowDelay", 0.03)
                             for index = 2, #path do
                                 if not gs_stillSolving(object, gen) then return end
                                 board:Step(drawing, path[index], 0)
                                 if renderer and renderer.Render then renderer:Render() end
-                                task.wait(Settings.GS_FlowDelay or 0.03)
+                                gs_waitDelay("GS_FlowDelay", 0.03)
                             end
                             board:Release(drawing, true)
                             if renderer and renderer.Render then renderer:Render() end
-                            task.wait(Settings.GS_FlowDelay or 0.03)
+                            gs_waitDelay("GS_FlowDelay", 0.03)
                             end -- path valid
                         end
                         if gs_stillSolving(object, gen) and board.IsSolved and board:IsSolved() then
@@ -2287,7 +2288,7 @@ local function gs_install()
                 task.spawn(function()
                     local ok, err = pcall(function()
                         if not gs_waitForSolver(object, gen) then return end
-                        task.wait(Settings.GS_ConnectDelay or 0.04)
+                        gs_waitDelay("GS_ConnectDelay", 0.04)
                         if type(board.Blobs) ~= "table" then return end
                         for blob in pairs(board.Blobs) do
                             if not gs_stillSolving(object, gen) then return end
@@ -2296,7 +2297,7 @@ local function gs_install()
                                 if mate then
                                     board:Connect(blob, mate)
                                     if renderer and renderer.Render then renderer:Render() end
-                                    task.wait(Settings.GS_ConnectDelay or 0.04)
+                                    gs_waitDelay("GS_ConnectDelay", 0.04)
                                 end
                             end
                         end
@@ -2317,13 +2318,13 @@ local function gs_install()
                 task.spawn(function()
                     local ok, err = pcall(function()
                         if not gs_waitForSolver(object, gen) then return end
-                        task.wait(math.max(0.55, Settings.GS_FlowDelay or 0.03))
+                        task.wait(math.max(0.55, gs_getDelay("GS_FlowDelay", 0.03)))
                         for _ = 1, 100 do
                             if not gs_stillSolving(object, gen) then return end
                             if callbacks and type(callbacks.OnTurn) == "function" then
                                 callbacks.OnTurn(90)
                             end
-                            task.wait(Settings.GS_GearDelay or 0.05)
+                            gs_waitDelay("GS_GearDelay", 0.05)
                         end
                     end)
                     if not ok then warn("[Doey AutoGen] gear solver:", err) end
@@ -2352,7 +2353,7 @@ local function gs_install()
                                 if callbacks and type(callbacks.OnPress) == "function" then
                                     callbacks.OnPress()
                                 end
-                                task.wait(math.max(Settings.GS_LockDelay or 0.08, Settings.GS_FlowDelay or 0.03))
+                                gs_waitDelay("GS_LockDelay", 0.08)
                             else
                                 RunService.Heartbeat:Wait()
                             end
@@ -2830,36 +2831,89 @@ local MiscTab = Window:Tab({ Title = "Misc", Icon = "settings" })
 
 -- visual
 local ESPSec = VisualTab:Section({ Title = "Player ESP", Icon = "user", Opened = true })
-ESPSec:Toggle({ Title = "Killer ESP", Value = false, Callback = function(v) ESP_Settings.killerESP = v; updateESP() end })
-ESPSec:Colorpicker({ Title = "Killer Color", Default = Color3.fromRGB(255, 100, 100), Callback = function(v) ESP_Settings.killerColor = v; updateESP() end })
-ESPSec:Toggle({ Title = "Survivor ESP", Value = false, Callback = function(v) ESP_Settings.survivorESP = v; updateESP() end })
-ESPSec:Colorpicker({ Title = "Survivor Color", Default = Color3.fromRGB(100, 255, 100), Callback = function(v) ESP_Settings.survivorColor = v; updateESP() end })
+ESPSec:Toggle({
+    Title = "Killer ESP",
+    Value = false,
+    Callback = function(v)
+        ESP.killers = v and true or false
+        if not v then ESP_clearKind("killers") end
+    end
+})
+ESPSec:Colorpicker({
+    Title = "Killer Color",
+    Default = Color3.fromRGB(255, 80, 80),
+    Callback = function(c) if typeof(c) == "Color3" then ESP.colors.killers = c end end
+})
+ESPSec:Toggle({
+    Title = "Survivor ESP",
+    Value = false,
+    Callback = function(v)
+        ESP.survivors = v and true or false
+        if not v then ESP_clearKind("survivors") end
+    end
+})
+ESPSec:Colorpicker({
+    Title = "Survivor Color",
+    Default = Color3.fromRGB(80, 255, 120),
+    Callback = function(c) if typeof(c) == "Color3" then ESP.colors.survivors = c end end
+})
 
-local ObjectSec = VisualTab:Section({ Title = "Object ESP", Icon = "box", Opened = true })
-ObjectSec:Toggle({ Title = "Generator ESP", Value = false, Callback = function(v) ESPSettings.generatorESP = v; updateObjectsESP() end })
-ObjectSec:Colorpicker({ Title = "Generator Color", Default = ESPSettings.generatorColor, Callback = function(v) ESPSettings.generatorColor = v; updateObjectsESP() end })
-ObjectSec:Toggle({ Title = "Item ESP", Value = false, Callback = function(v) ESPSettings.itemESP = v; updateObjectsESP() end })
-ObjectSec:Colorpicker({ Title = "Item Color", Default = ESPSettings.itemColor, Callback = function(v) ESPSettings.itemColor = v; updateObjectsESP() end })
-ObjectSec:Toggle({ Title = "Pizza ESP", Value = false, Callback = function(v) ESPSettings.pizzaEsp = v; updateObjectsESP() end })
-ObjectSec:Colorpicker({ Title = "Pizza Color", Default = ESPSettings.pizzaColor, Callback = function(v) ESPSettings.pizzaColor = v; updateObjectsESP() end })
-ObjectSec:Toggle({ Title = "Pizza Delivery ESP", Value = false, Callback = function(v) ESPSettings.pizzaDeliveryEsp = v; updateObjectsESP() end })
-ObjectSec:Colorpicker({ Title = "Delivery Color", Default = ESPSettings.pizzaDeliveryColor, Callback = function(v) ESPSettings.pizzaDeliveryColor = v; updateObjectsESP() end })
-ObjectSec:Toggle({ Title = "Zombie ESP", Value = false, Callback = function(v) ESPSettings.zombieEsp = v; updateObjectsESP() end })
-ObjectSec:Colorpicker({ Title = "Zombie Color", Default = ESPSettings.zombieColor, Callback = function(v) ESPSettings.zombieColor = v; updateObjectsESP() end })
-ObjectSec:Toggle({ Title = "Taph Tripwire ESP", Value = false, Callback = function(v) ESPSettings.taphTripwireEsp = v; updateObjectsESP() end })
-ObjectSec:Colorpicker({ Title = "Tripwire Color", Default = ESPSettings.taphTripwireColor, Callback = function(v) ESPSettings.taphTripwireColor = v; updateObjectsESP() end })
-ObjectSec:Toggle({ Title = "Subspace Tripmine ESP", Value = false, Callback = function(v) ESPSettings.tripMineEsp = v; updateObjectsESP() end })
-ObjectSec:Colorpicker({ Title = "Tripmine Color", Default = ESPSettings.tripMineColor, Callback = function(v) ESPSettings.tripMineColor = v; updateObjectsESP() end })
-ObjectSec:Toggle({ Title = "TwoTime Respawn ESP", Value = false, Callback = function(v) ESPSettings.twoTimeRespawnEsp = v; updateObjectsESP() end })
-ObjectSec:Colorpicker({ Title = "Respawn Color", Default = ESPSettings.twoTimeRespawnColor, Callback = function(v) ESPSettings.twoTimeRespawnColor = v; updateObjectsESP() end })
-ObjectSec:Toggle({ Title = "Graffiti ESP", Value = false, Callback = function(v) ESPSettings.graffitiEsp = v; updateObjectsESP() end })
-ObjectSec:Colorpicker({ Title = "Graffiti Color", Default = ESPSettings.graffitiColor, Callback = function(v) ESPSettings.graffitiColor = v; updateObjectsESP() end })
-ObjectSec:Toggle({ Title = "Azure Ground Bulb ESP", Value = false, Callback = function(v) ESPSettings.azureGroundBulbESP = v; updateObjectsESP() end })
-ObjectSec:Colorpicker({ Title = "Ground Bulb Color", Default = ESPSettings.azureGroundBulbColor, Callback = function(v) ESPSettings.azureGroundBulbColor = v; updateObjectsESP() end })
-ObjectSec:Toggle({ Title = "Azure Vine ESP", Value = false, Callback = function(v) ESPSettings.azureVineESP = v; updateObjectsESP() end })
-ObjectSec:Colorpicker({ Title = "Vine Color", Default = ESPSettings.azureVineColor, Callback = function(v) ESPSettings.azureVineColor = v; updateObjectsESP() end })
+local ObjectSec = VisualTab:Section({ Title = "World ESP", Icon = "box", Opened = true })
+ObjectSec:Toggle({
+    Title = "Generator ESP",
+    Value = false,
+    Callback = function(v)
+        ESP.generators = v and true or false
+        if not v then ESP_clearKind("generators") end
+    end
+})
+ObjectSec:Colorpicker({
+    Title = "Generator Color",
+    Default = Color3.fromRGB(200, 120, 255),
+    Callback = function(c) if typeof(c) == "Color3" then ESP.colors.generators = c end end
+})
+ObjectSec:Toggle({
+    Title = "Generator Fill",
+    Value = true,
+    Callback = function(v) ESP.genFill = v and true or false end
+})
+ObjectSec:Toggle({
+    Title = "Generator Outline",
+    Value = true,
+    Callback = function(v) ESP.genOutline = v and true or false end
+})
+ObjectSec:Toggle({
+    Title = "Green When Done (100%)",
+    Value = true,
+    Callback = function(v) ESP.genGreenDone = v and true or false end
+})
+ObjectSec:Toggle({
+    Title = "Item ESP",
+    Value = false,
+    Callback = function(v)
+        ESP.items = v and true or false
+        if not v then ESP_clearKind("items") end
+    end
+})
+ObjectSec:Colorpicker({
+    Title = "Item Color",
+    Default = Color3.fromRGB(255, 220, 80),
+    Callback = function(c) if typeof(c) == "Color3" then ESP.colors.items = c end end
+})
+ObjectSec:Toggle({
+    Title = "Trap / Hazard ESP",
+    Value = false,
+    Callback = function(v)
+        ESP.traps = v and true or false
+        if not v then ESP_clearKind("traps") end
+    end
+})
+ObjectSec:Colorpicker({
+    Title = "Trap Color",
+    Default = Color3.fromRGB(255, 100, 255),
+    Callback = function(c) if typeof(c) == "Color3" then ESP.colors.traps = c end end
+})
 
--- stamina (full)
 local StaminaMainSec = StaminaTab:Section({ Title = "Stamina", Icon = "battery", Opened = true })
 StaminaMainSec:Toggle({ Title = "Auto Unsprint", Value = false, Callback = function(v) getgenv().SM_Enabled = v end })
 StaminaMainSec:Slider({
@@ -3208,11 +3262,24 @@ GenSec:Toggle({
         end
     end
 })
-GenSec:Slider({ Title = "Start Delay", Value = { Min = 0, Max = 1, Default = 0.15 }, Step = 0.01, Callback = function(v) Settings.GS_StartDelay = v end })
-GenSec:Slider({ Title = "Flow Delay", Value = { Min = 0, Max = 0.2, Default = 0.03 }, Step = 0.005, Callback = function(v) Settings.GS_FlowDelay = v end })
-GenSec:Slider({ Title = "Connect Delay", Value = { Min = 0, Max = 0.2, Default = 0.04 }, Step = 0.005, Callback = function(v) Settings.GS_ConnectDelay = v end })
-GenSec:Slider({ Title = "Gear Delay", Value = { Min = 0, Max = 0.2, Default = 0.05 }, Step = 0.005, Callback = function(v) Settings.GS_GearDelay = v end })
-GenSec:Slider({ Title = "Lock Delay", Value = { Min = 0, Max = 0.3, Default = 0.08 }, Step = 0.005, Callback = function(v) Settings.GS_LockDelay = v end })
+local function gs_sliderSet(key, v)
+    local n = v
+    if type(v) == "table" then n = v.Default or v.Value or v[1] end
+    n = tonumber(n)
+    if n and n == n and n >= 0 then
+        Settings[key] = n
+    end
+end
+
+GenSec:Paragraph({
+    Title = "Speed tip",
+    Desc = "Higher delay = slower / more human. Flow/Connect/Gear/Lock all use the values below live.",
+})
+GenSec:Slider({ Title = "Start Delay", Value = { Min = 0, Max = 2, Default = 0.25 }, Step = 0.01, Callback = function(v) gs_sliderSet("GS_StartDelay", v) end })
+GenSec:Slider({ Title = "Flow Delay", Value = { Min = 0, Max = 1, Default = 0.12 }, Step = 0.01, Callback = function(v) gs_sliderSet("GS_FlowDelay", v) end })
+GenSec:Slider({ Title = "Connect Delay", Value = { Min = 0, Max = 1, Default = 0.12 }, Step = 0.01, Callback = function(v) gs_sliderSet("GS_ConnectDelay", v) end })
+GenSec:Slider({ Title = "Gear Delay", Value = { Min = 0, Max = 1, Default = 0.10 }, Step = 0.01, Callback = function(v) gs_sliderSet("GS_GearDelay", v) end })
+GenSec:Slider({ Title = "Lock Delay", Value = { Min = 0, Max = 1, Default = 0.15 }, Step = 0.01, Callback = function(v) gs_sliderSet("GS_LockDelay", v) end })
 
 -- misc
 
