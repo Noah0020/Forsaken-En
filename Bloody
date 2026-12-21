@@ -1957,98 +1957,173 @@ task.spawn(function()
 end)
 
 
--- gen solver
-local GS = { installed=false, generation=0, lockBoard=nil }
-local GSM = {}
+-- gen solver (hardened — will not brick the script if modules missing/change)
+local GS = {
+    installed = false,
+    generation = 0,
+    lockBoard = nil,
+    originals = {}, -- backup of .new methods for restore
+}
+
+local GSM = {
+    flow = nil,
+    gear = nil,
+    connect = nil,
+    lock = nil,
+    flowBoard = nil,
+    lockBoard = nil,
+}
+
 local function gs_safeRequire(path)
     if not path then return nil end
-    local ok, res = pcall(function() return require(path) end)
-    return ok and res or nil
+    local ok, res = pcall(require, path)
+    if ok and type(res) == "table" then return res end
+    return nil
 end
+
 local function gs_findChild(parent, name)
     if not parent then return nil end
     local d = parent:FindFirstChild(name)
     if d then return d end
-    for _, x in ipairs(parent:GetDescendants()) do
+    local ok, desc = pcall(function() return parent:GetDescendants() end)
+    if not ok then return nil end
+    for _, x in ipairs(desc) do
         if x.Name == name then return x end
     end
     return nil
 end
 
 local function gs_loadModules()
+    -- already have everything
     if GSM.flow and GSM.gear and GSM.connect and GSM.lock and GSM.flowBoard and GSM.lockBoard then
         return true
     end
 
-    local systems = ReplicatedStorage:FindFirstChild("Systems")
-    local playerMod = systems and systems:FindFirstChild("Player")
-    local gameMod = (playerMod and playerMod:FindFirstChild("Game")) or (systems and systems:FindFirstChild("Game"))
-    local miniFolder = gameMod and gameMod:FindFirstChild("Minigames")
-    if not miniFolder then miniFolder = gs_findChild(ReplicatedStorage, "Minigames") end
+    local ok, err = pcall(function()
+        local systems = ReplicatedStorage:FindFirstChild("Systems")
+        local playerMod = systems and systems:FindFirstChild("Player")
+        local gameMod = (playerMod and playerMod:FindFirstChild("Game")) or (systems and systems:FindFirstChild("Game"))
+        local miniFolder = gameMod and gameMod:FindFirstChild("Minigames")
+        if not miniFolder then
+            miniFolder = gs_findChild(ReplicatedStorage, "Minigames")
+        end
 
-    local mods = ReplicatedStorage:FindFirstChild("Modules")
-    local miniMods = mods and mods:FindFirstChild("Minigames")
-    if not miniMods then miniMods = gs_findChild(ReplicatedStorage, "Minigames") end
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        local miniMods = mods and mods:FindFirstChild("Minigames")
+        if not miniMods then
+            miniMods = gs_findChild(ReplicatedStorage, "Minigames")
+        end
 
-    local function clientInput(clientName)
-        if not miniFolder then return nil end
-        local folder = miniFolder:FindFirstChild(clientName) or gs_findChild(miniFolder, clientName)
-        if not folder then return nil end
-        return folder:FindFirstChild("FlowInput")
-            or folder:FindFirstChild("GearInput")
-            or folder:FindFirstChild("ConnectInput")
-            or folder:FindFirstChild("LockInput")
-            or folder:FindFirstChildWhichIsA("ModuleScript")
-    end
+        local function clientInput(clientName)
+            if not miniFolder then return nil end
+            local folder = miniFolder:FindFirstChild(clientName) or gs_findChild(miniFolder, clientName)
+            if not folder then return nil end
+            return folder:FindFirstChild("FlowInput")
+                or folder:FindFirstChild("GearInput")
+                or folder:FindFirstChild("ConnectInput")
+                or folder:FindFirstChild("LockInput")
+                or folder:FindFirstChildWhichIsA("ModuleScript")
+        end
 
-    GSM.flow = GSM.flow or gs_safeRequire(clientInput("FlowClientMinigame"))
-    GSM.gear = GSM.gear or gs_safeRequire(clientInput("GearClientMinigame"))
-    GSM.connect = GSM.connect or gs_safeRequire(clientInput("ConnectClientMinigame"))
-    GSM.lock = GSM.lock or gs_safeRequire(clientInput("LockClientMinigame"))
+        if not GSM.flow then GSM.flow = gs_safeRequire(clientInput("FlowClientMinigame")) end
+        if not GSM.gear then GSM.gear = gs_safeRequire(clientInput("GearClientMinigame")) end
+        if not GSM.connect then GSM.connect = gs_safeRequire(clientInput("ConnectClientMinigame")) end
+        if not GSM.lock then GSM.lock = gs_safeRequire(clientInput("LockClientMinigame")) end
 
-    if miniMods then
-        GSM.flowBoard = GSM.flowBoard or gs_safeRequire(miniMods:FindFirstChild("FlowBoard") or gs_findChild(miniMods, "FlowBoard"))
-        GSM.lockBoard = GSM.lockBoard or gs_safeRequire(miniMods:FindFirstChild("LockBoard") or gs_findChild(miniMods, "LockBoard"))
-    end
+        if miniMods then
+            if not GSM.flowBoard then
+                GSM.flowBoard = gs_safeRequire(miniMods:FindFirstChild("FlowBoard") or gs_findChild(miniMods, "FlowBoard"))
+            end
+            if not GSM.lockBoard then
+                GSM.lockBoard = gs_safeRequire(miniMods:FindFirstChild("LockBoard") or gs_findChild(miniMods, "LockBoard"))
+            end
+        end
 
-    if not (GSM.flow and GSM.gear and GSM.connect and GSM.lock and GSM.flowBoard and GSM.lockBoard) then
-        pcall(function()
-            for _, d in ipairs(ReplicatedStorage:GetDescendants()) do
-                if d:IsA("ModuleScript") then
-                    local n = d.Name
-                    if n == "FlowInput" and not GSM.flow then GSM.flow = gs_safeRequire(d) end
-                    if n == "GearInput" and not GSM.gear then GSM.gear = gs_safeRequire(d) end
-                    if n == "ConnectInput" and not GSM.connect then GSM.connect = gs_safeRequire(d) end
-                    if n == "LockInput" and not GSM.lock then GSM.lock = gs_safeRequire(d) end
-                    if n == "FlowBoard" and not GSM.flowBoard then GSM.flowBoard = gs_safeRequire(d) end
-                    if n == "LockBoard" and not GSM.lockBoard then GSM.lockBoard = gs_safeRequire(d) end
+        -- last-resort shallow search (avoid full RS scan when possible)
+        if not (GSM.flow and GSM.gear and GSM.connect and GSM.lock and GSM.flowBoard and GSM.lockBoard) then
+            local roots = {}
+            if systems then table.insert(roots, systems) end
+            if mods then table.insert(roots, mods) end
+            for _, root in ipairs(roots) do
+                local okd, descs = pcall(function() return root:GetDescendants() end)
+                if okd then
+                    for _, d in ipairs(descs) do
+                        if d:IsA("ModuleScript") then
+                            local n = d.Name
+                            if n == "FlowInput" and not GSM.flow then GSM.flow = gs_safeRequire(d) end
+                            if n == "GearInput" and not GSM.gear then GSM.gear = gs_safeRequire(d) end
+                            if n == "ConnectInput" and not GSM.connect then GSM.connect = gs_safeRequire(d) end
+                            if n == "LockInput" and not GSM.lock then GSM.lock = gs_safeRequire(d) end
+                            if n == "FlowBoard" and not GSM.flowBoard then GSM.flowBoard = gs_safeRequire(d) end
+                            if n == "LockBoard" and not GSM.lockBoard then GSM.lockBoard = gs_safeRequire(d) end
+                        end
+                    end
                 end
             end
-        end)
+        end
+    end)
+
+    if not ok then
+        warn("[Doey AutoGen] module load error:", err)
+        return false
     end
 
     return GSM.flow and GSM.gear and GSM.connect and GSM.lock and GSM.flowBoard and GSM.lockBoard
 end
 
-local function gs_isEnabled() return Settings.GS_Enabled end
-local function gs_stillSolving(object) return gs_isEnabled() and object and not object.Ended end
-local function gs_waitForSolver(object)
-    while object and not object.Ended and not gs_isEnabled() do task.wait(0.05) end
+local function gs_isEnabled()
+    return Settings.GS_Enabled == true
+end
+
+local function gs_stillSolving(object, gen)
+    return gs_isEnabled()
+        and gen == GS.generation
+        and object
+        and not object.Ended
+end
+
+local function gs_waitForSolver(object, gen)
+    -- wait until enabled or minigame ends
+    while object and not object.Ended and not gs_isEnabled() do
+        task.wait(0.05)
+        if gen ~= GS.generation then return false end
+    end
     if not (object and not object.Ended and gs_isEnabled()) then return false end
     local started = os.clock()
-    while object and not object.Ended and gs_isEnabled() and os.clock() - started < (Settings.GS_StartDelay or 0.15) do task.wait(0.05) end
-    return object and not object.Ended and gs_isEnabled()
+    local delay = Settings.GS_StartDelay or 0.15
+    while object and not object.Ended and gs_isEnabled() and os.clock() - started < delay do
+        task.wait(0.05)
+        if gen ~= GS.generation then return false end
+    end
+    return object and not object.Ended and gs_isEnabled() and gen == GS.generation
 end
+
 local function gs_solveFlowBoard(board, FlowBoardModule)
+    if type(board) ~= "table" or type(FlowBoardModule) ~= "table" then return nil end
+    if type(FlowBoardModule.ToRowCol) ~= "function" or type(FlowBoardModule.ToIndex) ~= "function" then
+        return nil
+    end
+
     local size, pairMap = board.Size, board.Pairs
+    if not size or type(pairMap) ~= "table" then return nil end
+
     local occupied, answer = {}, {}
     local directions = { {-1,0},{1,0},{0,-1},{0,1} }
     local endpointOwner = {}
-    for color, pair in pairs(pairMap) do endpointOwner[pair[1]], endpointOwner[pair[2]] = color, color end
+    for color, pair in pairs(pairMap) do
+        if type(pair) == "table" and pair[1] and pair[2] then
+            endpointOwner[pair[1]], endpointOwner[pair[2]] = color, color
+        end
+    end
     local remaining = {}
     for color in pairs(pairMap) do table.insert(remaining, color) end
+
+    local searchBudget = 0
+    local MAX_BUDGET = 8000 -- hard cap so we never freeze the client
+
     local function candidates(color, limit)
         local pair = pairMap[color]
+        if type(pair) ~= "table" then return {} end
         local from, target = pair[1], pair[2]
         local results, path, seen = {}, {from}, {[from] = true}
         local function distance(cell)
@@ -2057,6 +2132,8 @@ local function gs_solveFlowBoard(board, FlowBoardModule)
             return math.abs(r - tr) + math.abs(c - tc)
         end
         local function walk(cell)
+            searchBudget = searchBudget + 1
+            if searchBudget > MAX_BUDGET then return end
             if #results >= limit then return end
             if cell == target then table.insert(results, table.clone(path)); return end
             local row, col = FlowBoardModule.ToRowCol(size, cell)
@@ -2075,18 +2152,21 @@ local function gs_solveFlowBoard(board, FlowBoardModule)
             for _, n in ipairs(nextCells) do
                 seen[n] = true; table.insert(path, n); walk(n)
                 path[#path] = nil; seen[n] = nil
-                if #results >= limit then break end
+                if #results >= limit or searchBudget > MAX_BUDGET then break end
             end
         end
         walk(from)
         table.sort(results, function(a, b) return #a < #b end)
         return results
     end
+
     local function search(colors)
+        searchBudget = searchBudget + 1
+        if searchBudget > MAX_BUDGET then return false end
         if #colors == 0 then return true end
         local bestIndex, bestPaths
         for i, color in ipairs(colors) do
-            local list = candidates(color, 300)
+            local list = candidates(color, 120) -- tighter than 300
             if #list == 0 then return false end
             if not bestPaths or #list < #bestPaths then bestIndex, bestPaths = i, list end
         end
@@ -2099,103 +2179,245 @@ local function gs_solveFlowBoard(board, FlowBoardModule)
             if search(nextColors) then return true end
             answer[color] = nil
             for _, cell in ipairs(path) do occupied[cell] = nil end
+            if searchBudget > MAX_BUDGET then return false end
         end
         return false
     end
-    return search(remaining) and answer or nil
+
+    local okSolve = search(remaining)
+    if okSolve then return answer end
+    return nil
 end
+
+local function gs_safeFinish(object, callbacks)
+    pcall(function()
+        if object and not object.Ended and type(object.__finish) == "function" then
+            object:__finish()
+        end
+    end)
+    pcall(function()
+        if callbacks and type(callbacks.OnSolved) == "function" then
+            callbacks.OnSolved()
+        end
+    end)
+end
+
+local function gs_hookModule(name, mod, wrapper)
+    if type(mod) ~= "table" then return false end
+    if type(mod.new) ~= "function" then return false end
+    -- already hooked by us
+    if GS.originals[name] then return true end
+    GS.originals[name] = mod.new
+    mod.new = wrapper(GS.originals[name])
+    return true
+end
+
 local function gs_install()
     if GS.installed then return true end
-    if not gs_loadModules() then return false end
+
+    if not gs_loadModules() then
+        return false
+    end
+
+    -- validate every module has a .new we can wrap
+    for _, key in ipairs({"flow", "gear", "connect", "lock"}) do
+        local mod = GSM[key]
+        if type(mod) ~= "table" or type(mod.new) ~= "function" then
+            warn("[Doey AutoGen] missing or invalid module:", key)
+            return false
+        end
+    end
+    if type(GSM.flowBoard) ~= "table" or type(GSM.lockBoard) ~= "table" then
+        warn("[Doey AutoGen] missing board modules")
+        return false
+    end
+
+    local okAll, errAll = pcall(function()
+        -- lockBoard.new — capture board instance
+        if type(GSM.lockBoard.new) == "function" and not GS.originals.lockBoard then
+            GS.originals.lockBoard = GSM.lockBoard.new
+            GSM.lockBoard.new = function(...)
+                local board = GS.originals.lockBoard(...)
+                GS.lockBoard = board
+                return board
+            end
+        end
+
+        gs_hookModule("flow", GSM.flow, function(oldNew)
+            return function(board, renderer, callbacks)
+                local object = oldNew(board, renderer, callbacks)
+                local gen = GS.generation
+                task.spawn(function()
+                    local ok, err = pcall(function()
+                        if not gs_waitForSolver(object, gen) then return end
+                        task.wait(Settings.GS_FlowDelay or 0.03)
+                        local paths = gs_solveFlowBoard(board, GSM.flowBoard)
+                        if not paths then return end
+                        for color, path in pairs(paths) do
+                            if not gs_stillSolving(object, gen) then return end
+                            if type(path) == "table" and path[1] then
+                            local drawing = board:Begin(path[1])
+                            if renderer and renderer.Render then renderer:Render() end
+                            task.wait(Settings.GS_FlowDelay or 0.03)
+                            for index = 2, #path do
+                                if not gs_stillSolving(object, gen) then return end
+                                board:Step(drawing, path[index], 0)
+                                if renderer and renderer.Render then renderer:Render() end
+                                task.wait(Settings.GS_FlowDelay or 0.03)
+                            end
+                            board:Release(drawing, true)
+                            if renderer and renderer.Render then renderer:Render() end
+                            task.wait(Settings.GS_FlowDelay or 0.03)
+                            end -- path valid
+                        end
+                        if gs_stillSolving(object, gen) and board.IsSolved and board:IsSolved() then
+                            gs_safeFinish(object, callbacks)
+                        end
+                    end)
+                    if not ok then warn("[Doey AutoGen] flow solver:", err) end
+                end)
+                return object
+            end
+        end)
+
+        gs_hookModule("connect", GSM.connect, function(oldNew)
+            return function(board, renderer, callbacks)
+                local object = oldNew(board, renderer, callbacks)
+                local gen = GS.generation
+                task.spawn(function()
+                    local ok, err = pcall(function()
+                        if not gs_waitForSolver(object, gen) then return end
+                        task.wait(Settings.GS_ConnectDelay or 0.04)
+                        if type(board.Blobs) ~= "table" then return end
+                        for blob in pairs(board.Blobs) do
+                            if not gs_stillSolving(object, gen) then return end
+                            if board.GetLink and not board:GetLink(blob) then
+                                local mate = board.GetMate and board:GetMate(blob)
+                                if mate then
+                                    board:Connect(blob, mate)
+                                    if renderer and renderer.Render then renderer:Render() end
+                                    task.wait(Settings.GS_ConnectDelay or 0.04)
+                                end
+                            end
+                        end
+                        if gs_stillSolving(object, gen) and board.IsSolved and board:IsSolved() then
+                            gs_safeFinish(object, callbacks)
+                        end
+                    end)
+                    if not ok then warn("[Doey AutoGen] connect solver:", err) end
+                end)
+                return object
+            end
+        end)
+
+        gs_hookModule("gear", GSM.gear, function(oldNew)
+            return function(getCenter, callbacks, enabled)
+                local object = oldNew(getCenter, callbacks, enabled)
+                local gen = GS.generation
+                task.spawn(function()
+                    local ok, err = pcall(function()
+                        if not gs_waitForSolver(object, gen) then return end
+                        task.wait(math.max(0.55, Settings.GS_FlowDelay or 0.03))
+                        for _ = 1, 100 do
+                            if not gs_stillSolving(object, gen) then return end
+                            if callbacks and type(callbacks.OnTurn) == "function" then
+                                callbacks.OnTurn(90)
+                            end
+                            task.wait(Settings.GS_GearDelay or 0.05)
+                        end
+                    end)
+                    if not ok then warn("[Doey AutoGen] gear solver:", err) end
+                end)
+                return object
+            end
+        end)
+
+        gs_hookModule("lock", GSM.lock, function(oldNew)
+            return function(ui, callbacks)
+                local object = oldNew(ui, callbacks)
+                local board = GS.lockBoard
+                local gen = GS.generation
+                task.spawn(function()
+                    local ok, err = pcall(function()
+                        if not gs_waitForSolver(object, gen) then return end
+                        local deadline = os.clock() + 30 -- never spin forever
+                        while gs_stillSolving(object, gen) and board and os.clock() < deadline do
+                            if board.IsBroken and board:IsBroken() then break end
+                            local now = workspace:GetServerTimeNow()
+                            local onTarget = false
+                            pcall(function()
+                                onTarget = board:IsOnTarget(board:AngleAt(now))
+                            end)
+                            if onTarget then
+                                if callbacks and type(callbacks.OnPress) == "function" then
+                                    callbacks.OnPress()
+                                end
+                                task.wait(math.max(Settings.GS_LockDelay or 0.08, Settings.GS_FlowDelay or 0.03))
+                            else
+                                RunService.Heartbeat:Wait()
+                            end
+                        end
+                    end)
+                    if not ok then warn("[Doey AutoGen] lock solver:", err) end
+                end)
+                return object
+            end
+        end)
+    end)
+
+    if not okAll then
+        warn("[Doey AutoGen] install failed:", errAll)
+        -- try restore any partial hooks
+        for name, original in pairs(GS.originals) do
+            local mod = (name == "lockBoard") and GSM.lockBoard or GSM[name]
+            if mod and type(original) == "function" then
+                pcall(function() mod.new = original end)
+            end
+        end
+        GS.originals = {}
+        GS.installed = false
+        return false
+    end
+
     GS.installed = true
-    local oldLockBoardNew = GSM.lockBoard.new
-    GSM.lockBoard.new = function(...) local board = oldLockBoardNew(...); GS.lockBoard = board; return board end
-    local oldFlowNew = GSM.flow.new
-    GSM.flow.new = function(board, renderer, callbacks)
-        local object = oldFlowNew(board, renderer, callbacks)
-        task.spawn(function()
-            if not gs_waitForSolver(object) then return end
-            task.wait(Settings.GS_FlowDelay)
-            local paths = gs_solveFlowBoard(board, GSM.flowBoard)
-            if not paths then return end
-            for color, path in pairs(paths) do
-                if not gs_stillSolving(object) then return end
-                local drawing = board:Begin(path[1])
-                renderer:Render(); task.wait(Settings.GS_FlowDelay)
-                for index = 2, #path do
-                    if not gs_stillSolving(object) then return end
-                    board:Step(drawing, path[index], 0); renderer:Render(); task.wait(Settings.GS_FlowDelay)
-                end
-                board:Release(drawing, true); renderer:Render(); task.wait(Settings.GS_FlowDelay)
-            end
-            if gs_stillSolving(object) and board:IsSolved() then object:__finish(); callbacks.OnSolved() end
-        end)
-        return object
-    end
-    local oldConnectNew = GSM.connect.new
-    GSM.connect.new = function(board, renderer, callbacks)
-        local object = oldConnectNew(board, renderer, callbacks)
-        task.spawn(function()
-            if not gs_waitForSolver(object) then return end
-            task.wait(Settings.GS_ConnectDelay)
-            for blob in pairs(board.Blobs) do
-                if not gs_stillSolving(object) then return end
-                if not board:GetLink(blob) then
-                    local mate = board:GetMate(blob)
-                    if mate then board:Connect(blob, mate); renderer:Render(); task.wait(Settings.GS_ConnectDelay) end
-                end
-            end
-            if gs_stillSolving(object) and board:IsSolved() then object:__finish(); callbacks.OnSolved() end
-        end)
-        return object
-    end
-    local oldGearNew = GSM.gear.new
-    GSM.gear.new = function(getCenter, callbacks, enabled)
-        local object = oldGearNew(getCenter, callbacks, enabled)
-        task.spawn(function()
-            if not gs_waitForSolver(object) then return end
-            task.wait(math.max(0.55, Settings.GS_FlowDelay or 0.03))
-            for _ = 1, 100 do
-                if not gs_stillSolving(object) then return end
-                callbacks.OnTurn(90); task.wait(Settings.GS_GearDelay or 0.05)
-            end
-        end)
-        return object
-    end
-    local oldLockNew = GSM.lock.new
-    GSM.lock.new = function(ui, callbacks)
-        local object = oldLockNew(ui, callbacks)
-        local board = GS.lockBoard
-        task.spawn(function()
-            if not gs_waitForSolver(object) then return end
-            while gs_stillSolving(object) and board and not board:IsBroken() do
-                local now = workspace:GetServerTimeNow()
-                if board:IsOnTarget(board:AngleAt(now)) then
-                    callbacks.OnPress(); task.wait(math.max(Settings.GS_LockDelay or 0.08, Settings.GS_FlowDelay or 0.03))
-                else RunService.Heartbeat:Wait() end
-            end
-        end)
-        return object
-    end
     return true
 end
+
 local function GS_Enable()
-    if GS.installed and not (GSM.flow and GSM.gear and GSM.connect and GSM.lock) then
-        GS.installed = false
+    local ok, result = pcall(function()
+        if GS.installed then
+            -- verify hooks still present
+            if not (GSM.flow and GSM.gear and GSM.connect and GSM.lock) then
+                GS.installed = false
+                GS.originals = {}
+            end
+        end
+        if not GS.installed then
+            if not gs_install() then
+                task.wait(0.35)
+                if not gs_install() then
+                    return false
+                end
+            end
+        end
+        Settings.GS_Enabled = true
+        GS.generation = GS.generation + 1
+        return true
+    end)
+    if not ok then
+        warn("[Doey AutoGen] GS_Enable error:", result)
+        Settings.GS_Enabled = false
+        return false
     end
-    if not gs_install() then
-        task.wait(0.4)
-        GS.installed = false
-        if not gs_install() then return false end
-    end
-    Settings.GS_Enabled = true
-    GS.generation = GS.generation + 1
-    return true
+    return result == true
 end
+
 local function GS_Disable()
     Settings.GS_Enabled = false
     GS.generation = GS.generation + 1
+    -- keep hooks installed but inert (they check GS_Enabled / generation)
 end
+
 
 -- vee
 VeerState = { atRunning=false, atMonitors={}, atConn=nil, atRetry=nil }
@@ -2954,14 +3176,35 @@ GenSec:Toggle({
     Title = "Enable Auto Gen",
     Value = false,
     Callback = function(v)
-        if v then
-            local ok = GS_Enable()
-            if not ok then
-                Settings.GS_Enabled = false
-                WindUI:Notify({ Title = "Doey hub", Content = "Gen modules not ready yet", Duration = 3 })
+        local okCall, res = pcall(function()
+            if v then
+                local ok = GS_Enable()
+                if not ok then
+                    Settings.GS_Enabled = false
+                    WindUI:Notify({
+                        Title = "Doey hub",
+                        Content = "Auto Gen modules not found / not ready. Other features still work.",
+                        Duration = 4,
+                    })
+                    return false
+                end
+                WindUI:Notify({ Title = "Doey hub", Content = "Auto Gen enabled", Duration = 2 })
+                return true
+            else
+                GS_Disable()
+                return true
             end
-        else
-            GS_Disable()
+        end)
+        if not okCall then
+            Settings.GS_Enabled = false
+            warn("[Doey AutoGen] toggle error:", res)
+            pcall(function()
+                WindUI:Notify({
+                    Title = "Doey hub",
+                    Content = "Auto Gen failed safely — script is still running.",
+                    Duration = 4,
+                })
+            end)
         end
     end
 })
