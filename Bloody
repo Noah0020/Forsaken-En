@@ -3000,7 +3000,7 @@ task.spawn(function()
 end)
 
 
--- Two Time backstab place (anim-id triggered)
+-- Two Time backstab place V3 (dagger button hooks)
 local TT = {
     enabled = false,
     startDelay = 0.007,
@@ -3008,26 +3008,27 @@ local TT = {
     behind = 3.45,
     running = false,
     connections = {},
-    animConn = nil,
+    hooked = {},
+    scanConn = nil,
     charConn = nil,
+    charRemConn = nil,
 }
 
-local TT_STAB_IDS = {
-    ["106086955212611"] = true,
-    ["100725497418533"] = true,
-}
-local TT_CROUCH_IDS = {
-    ["89448354637442"] = true,
-    ["107640065977686"] = true,
+local TT_killerNames = {
+    "azurewrath", "Azurewrath", "AzureWrath",
+    "Jason", "c00lkidd", "JohnDoe", "1x1x1x1", "Noli", "Slasher",
+    "Nosferatu", "Azure", "coolkid", "coolkidd",
+    "sixer", "Sixer",
+    "666", "guest666", "Guest666",
+    "Doombringer", "Zombie king",
 }
 
-local function TT_isStabAnim(track)
-    local id
-    pcall(function()
-        id = tostring(track.Animation and track.Animation.AnimationId or ""):match("%d+")
-    end)
-    if not id then return false end
-    return TT_STAB_IDS[id] == true or TT_CROUCH_IDS[id] == true
+local function TT_isKiller(name)
+    name = string.lower(tostring(name or ""))
+    for _, k in ipairs(TT_killerNames) do
+        if name == string.lower(k) then return true end
+    end
+    return false
 end
 
 local function TT_getRoot()
@@ -3039,9 +3040,13 @@ local function TT_getNearestKiller()
     local myRoot = TT_getRoot()
     if not myRoot then return nil end
     local nearest, shortest = nil, math.huge
+
     local function check(model)
-        if not model or not model:IsA("Model") then return end
-        if model == LocalPlayer.Character then return end
+        if not model then return end
+        -- Prefer Killers folder models; also match known names
+        local okName = TT_isKiller(model.Name)
+        local inKillers = model.Parent and model.Parent.Name == "Killers"
+        if not okName and not inKillers then return end
         local root = model:FindFirstChild("HumanoidRootPart")
         local hum = model:FindFirstChildOfClass("Humanoid")
         if root and hum and hum.Health > 0 then
@@ -3052,13 +3057,24 @@ local function TT_getNearestKiller()
             end
         end
     end
-    local pf = Workspace:FindFirstChild("Players")
-    local kf = pf and pf:FindFirstChild("Killers")
-    if kf then
-        for _, k in ipairs(kf:GetChildren()) do
+
+    local killersFolder = Workspace:FindFirstChild("Players")
+    killersFolder = killersFolder and killersFolder:FindFirstChild("Killers")
+    if killersFolder then
+        for _, k in ipairs(killersFolder:GetChildren()) do
             check(k)
+            for _, d in ipairs(k:GetDescendants()) do
+                if d:IsA("Model") then check(d) end
+            end
         end
     end
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            check(plr.Character)
+        end
+    end
+
     return nearest
 end
 
@@ -3066,7 +3082,7 @@ local function TT_cleanup()
     for _, conn in ipairs(TT.connections) do
         pcall(function() conn:Disconnect() end)
     end
-    TT.connections = {}
+    table.clear(TT.connections)
     TT.running = false
 end
 
@@ -3136,44 +3152,107 @@ local function TT_runPlaceSequence()
     table.insert(TT.connections, RunService.RenderStepped:Connect(forceStick))
 end
 
-local function TT_onAnim(track)
-    if not TT.enabled or TT.running then return end
-    if not TT_isStabAnim(track) then return end
-    task.spawn(TT_runPlaceSequence)
+local function TT_isDaggerButton(name)
+    name = string.lower(tostring(name or ""))
+    return name:find("dagger") or name:find("backstab") or name == "stab"
 end
 
-local function TT_attachCharacter(char)
-    if TT.animConn then pcall(function() TT.animConn:Disconnect() end); TT.animConn = nil end
-    if not char then return end
-    local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
-    if not hum then return end
-    local animator = hum:FindFirstChildOfClass("Animator")
-    if not animator then
-        pcall(function() animator = hum:WaitForChild("Animator", 3) end)
+local function TT_hook(btn)
+    if not btn or TT.hooked[btn] then return end
+    if not (btn:IsA("GuiButton") or btn:IsA("TextButton") or btn:IsA("ImageButton")) then return end
+    if not TT_isDaggerButton(btn.Name) then return end
+    TT.hooked[btn] = true
+    pcall(function() btn.Activated:Connect(function() if TT.enabled then TT_runPlaceSequence() end end) end)
+    pcall(function() btn.MouseButton1Click:Connect(function() if TT.enabled then TT_runPlaceSequence() end end) end)
+    pcall(function() btn.TouchTap:Connect(function() if TT.enabled then TT_runPlaceSequence() end end) end)
+end
+
+local function TT_scanButtons()
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if not pg then return end
+    for _, obj in ipairs(pg:GetDescendants()) do
+        TT_hook(obj)
     end
-    if not animator then return end
-    TT.animConn = animator.AnimationPlayed:Connect(function(track)
-        pcall(TT_onAnim, track)
+end
+
+function TT_Start()
+    TT.enabled = true
+    if not TT.scanConn then
+        TT.scanConn = true
+        task.spawn(function()
+            while TT.scanConn do
+                if TT.enabled then pcall(TT_scanButtons) end
+                task.wait(0.4)
+            end
+        end)
+    end
+    if not TT.charConn then
+        TT.charConn = LocalPlayer.CharacterAdded:Connect(function()
+            table.clear(TT.hooked)
+            TT_cleanup()
+            task.wait(0.85)
+            if TT.enabled then TT_scanButtons() end
+        end)
+    end
+    if not TT.charRemConn then
+        TT.charRemConn = LocalPlayer.CharacterRemoving:Connect(TT_cleanup)
+    end
+    TT_scanButtons()
+end
+
+function TT_Stop()
+    TT.enabled = false
+    TT_cleanup()
+end
+
+-- Hitbox expander (Guesting-style reach during attack anims — simple size expand on others)
+local HBX = { enabled = false, size = 15, conn = nil, originals = {} }
+local function HBX_apply()
+    if HBX.conn then pcall(function() HBX.conn:Disconnect() end); HBX.conn = nil end
+    if not HBX.enabled then
+        for part, sz in pairs(HBX.originals) do
+            if part and part.Parent then pcall(function() part.Size = sz end) end
+        end
+        table.clear(HBX.originals)
+        return
+    end
+    HBX.conn = RunService.Heartbeat:Connect(function()
+        if not HBX.enabled then return end
+        local pf = Workspace:FindFirstChild("Players")
+        local folders = {}
+        if pf then
+            table.insert(folders, pf:FindFirstChild("Killers"))
+            table.insert(folders, pf:FindFirstChild("Survivors"))
+        end
+        for _, folder in ipairs(folders) do
+            if folder then
+                for _, m in ipairs(folder:GetChildren()) do
+                    if m:IsA("Model") and m ~= LocalPlayer.Character then
+                        local hrp = m:FindFirstChild("HumanoidRootPart")
+                        if hrp and hrp:IsA("BasePart") then
+                            if not HBX.originals[hrp] then
+                                HBX.originals[hrp] = hrp.Size
+                            end
+                            local s = math.clamp(HBX.size / 10, 1, 4.5)
+                            local base = HBX.originals[hrp]
+                            hrp.Size = Vector3.new(base.X * s, base.Y * s, base.Z * s)
+                        end
+                    end
+                end
+            end
+        end
     end)
 end
 
-local function TT_Start()
-    TT.enabled = true
-    local char = LocalPlayer.Character
-    if char then TT_attachCharacter(char) end
-    if not TT.charConn then
-        TT.charConn = LocalPlayer.CharacterAdded:Connect(function(c)
-            TT_cleanup()
-            task.wait(0.3)
-            if TT.enabled then TT_attachCharacter(c) end
-        end)
-    end
+function HBX_SetEnabled(on)
+    HBX.enabled = on and true or false
+    HBX_apply()
 end
 
-local function TT_Stop()
-    TT.enabled = false
-    TT_cleanup()
-    if TT.animConn then pcall(function() TT.animConn:Disconnect() end); TT.animConn = nil end
+function HBX_SetSize(n)
+    n = tonumber(n) or 15
+    HBX.size = math.clamp(n, 1, 45)
+    if HBX.enabled then HBX_apply() end
 end
 
 
@@ -3181,298 +3260,353 @@ end
 -- Sidebar: sections wrapping tabs (Nova layout)
 
 ----------------------------------------------------------------
--- RoseUI (custom) — emoji tabs
+
+----------------------------------------------------------------
+-- RoseUI v2 — loading, console, config, emoji feature tabs
 ----------------------------------------------------------------
 do
+    local HttpService = game:GetService("HttpService")
     local playerGui = LocalPlayer:WaitForChild("PlayerGui")
 
-    local function make(class, props, parent)
-        local obj = Instance.new(class)
-        for k, v in pairs(props) do obj[k] = v end
-        obj.Parent = parent
-        return obj
-    end
+    local W, H = 560, 350
+    local CENTER = UDim2.fromScale(0.5, 0.5)
+    local RED, DARK = Color3.fromRGB(215, 35, 80), Color3.fromRGB(42, 26, 36)
+    local BLACK, WHITE = Color3.fromRGB(12, 8, 12), Color3.fromRGB(245, 232, 236)
 
-    local function tween(obj, time, goal, style, dir)
-        local t = TweenService:Create(obj, TweenInfo.new(time, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out), goal)
+    local effects, busy, fit = true, true, 1
+    local panel, panelScale, stroke, rose, roseScale, tabList, popup
+    local panelPos, roseDragged = CENTER, false
+    local spins, controls, tabs, logs = {}, {}, {}, {}
+    local consoleBox
+
+    local function make(class, props, parent)
+        local o = Instance.new(class)
+        for k, v in pairs(props) do o[k] = v end
+        o.Parent = parent
+        return o
+    end
+    local function round(o, r)
+        make("UICorner", {CornerRadius = UDim.new(0, r or 4)}, o)
+    end
+    local function anim(o, time, goal, style, dir)
+        if not effects then
+            for k, v in pairs(goal) do o[k] = v end
+            return
+        end
+        local t = TweenService:Create(o, TweenInfo.new(time, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out), goal)
         t:Play()
         return t
     end
-
-    local function round(obj, radius)
-        make("UICorner", {CornerRadius = radius}, obj)
+    local function log(text)
+        table.insert(logs, os.date("[%H:%M:%S] ") .. text)
+        if #logs > 100 then table.remove(logs, 1) end
+        if consoleBox then consoleBox.Text = table.concat(logs, "\n") end
+        print("[Doey]", text)
     end
-
-    local prev = playerGui:FindFirstChild("RoseUI_Doey")
-    if prev then prev:Destroy() end
-
-    local gui = make("ScreenGui", {Name = "RoseUI_Doey", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 9999, ZIndexBehavior = Enum.ZIndexBehavior.Sibling}, playerGui)
-
-    local CENTER = UDim2.fromScale(0.5, 0.5)
-    local LOWER = UDim2.new(0.5, 0, 0.5, 30)
-
-    local panel = make("CanvasGroup", {
-        AnchorPoint = Vector2.new(0.5, 0.5), Position = CENTER,
-        Size = UDim2.fromOffset(560, 360), BorderSizePixel = 0,
-        BackgroundColor3 = Color3.fromRGB(22, 18, 22),
-    }, gui)
-    round(panel, UDim.new(0, 4))
-    panel.BackgroundTransparency = 1
-    local background = make("Frame", {
-        Size = UDim2.fromScale(1, 1), ZIndex = 0, BorderSizePixel = 0,
-        BackgroundColor3 = Color3.new(1, 1, 1),
-    }, panel)
-    round(background, UDim.new(0, 4))
-    make("UIGradient", {
-        Rotation = 90,
-        Color = ColorSequence.new(Color3.fromRGB(34, 14, 24), Color3.fromRGB(8, 7, 10)),
-    }, background)
-    local stroke = make("UIStroke", {Color = Color3.new(1, 1, 1), Thickness = 3}, panel)
-    local panelScale = make("UIScale", {}, panel)
-
-    local bar = make("Frame", {
-        Size = UDim2.new(1, 0, 0, 44), BorderSizePixel = 0,
-        BackgroundColor3 = Color3.fromRGB(12, 8, 12),
-    }, panel)
-
-    local accent = make("Frame", {
-        Position = UDim2.fromOffset(0, 44), Size = UDim2.new(1, 0, 0, 2),
-        BorderSizePixel = 0, BackgroundColor3 = Color3.new(1, 1, 1),
-    }, panel)
-
-    make("TextLabel", {
-        BackgroundTransparency = 1, Position = UDim2.fromOffset(16, 0),
-        Size = UDim2.new(1, -70, 1, 0), Font = Enum.Font.GothamBold,
-        Text = "Doey hub", TextSize = 17, TextXAlignment = Enum.TextXAlignment.Left,
-        TextColor3 = Color3.fromRGB(245, 232, 236),
-    }, bar)
-
-    local close = make("TextButton", {
-        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0),
-        Size = UDim2.fromOffset(30, 30), AutoButtonColor = false,
-        BackgroundColor3 = Color3.fromRGB(55, 38, 48), Font = Enum.Font.GothamBold,
-        Text = "×", TextSize = 24, TextColor3 = Color3.new(1, 1, 1),
-    }, bar)
-    round(close, UDim.new(0, 3))
-
-    local roseBtn = make("TextButton", {
-        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 50, 0.5, 0),
-        Size = UDim2.fromOffset(84, 48), AutoButtonColor = false, Visible = false,
-        BackgroundColor3 = Color3.new(0, 0, 0), Text = "🥀", TextSize = 30,
-    }, gui)
-    round(roseBtn, UDim.new(0, 4))
-    local roseStroke = make("UIStroke", {
-        Color = Color3.new(1, 1, 1), Thickness = 3,
-        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-    }, roseBtn)
-    local roseScale = make("UIScale", {Scale = 0}, roseBtn)
-
-    local glow = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 40, 90)),
-        ColorSequenceKeypoint.new(0.5, Color3.fromRGB(60, 0, 25)),
-        ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 40, 90)),
-    })
-    for _, target in ipairs({stroke, roseStroke, accent}) do
-        local g = make("UIGradient", {Color = glow}, target)
-        TweenService:Create(g, TweenInfo.new(3, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), {Rotation = 360}):Play()
+    -- bridge Notify to log
+    local _oldNotify = Notify
+    Notify = function(title, content, duration)
+        log(tostring(title) .. " — " .. tostring(content or ""))
+        if _oldNotify then _oldNotify(title, content, duration) end
     end
-
-    local busy = false
-    local panelPos = CENTER
-    local roseDragged = false
-
-    local function draggable(handle, target, onMove)
-        handle.InputBegan:Connect(function(input)
-            local kind = input.UserInputType
-            if kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch then return end
-            if target == roseBtn then roseDragged = false end
-            if busy then return end
-            local startInput, startPos = input.Position, target.Position
-            local moving, ending
-            moving = UserInputService.InputChanged:Connect(function(change)
-                local isMouse = kind == Enum.UserInputType.MouseButton1 and change.UserInputType == Enum.UserInputType.MouseMovement
-                if not (isMouse or change == input) or busy then return end
-                local d = change.Position - startInput
-                if d.Magnitude < 6 then return end
-                if target == roseBtn then roseDragged = true end
-                target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-                if onMove then onMove(target.Position) end
-            end)
-            ending = input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then
-                    moving:Disconnect()
-                    ending:Disconnect()
-                end
-            end)
-        end)
-    end
-
-    draggable(bar, panel, function(pos) panelPos = pos end)
-    draggable(roseBtn, roseBtn, function() end)
-
-    close.MouseEnter:Connect(function() tween(close, 0.15, {BackgroundColor3 = Color3.fromRGB(190, 50, 75)}) end)
-    close.MouseLeave:Connect(function() tween(close, 0.15, {BackgroundColor3 = Color3.fromRGB(55, 38, 48)}) end)
-    roseBtn.MouseEnter:Connect(function() tween(roseScale, 0.15, {Scale = 1.12}) end)
-    roseBtn.MouseLeave:Connect(function() tween(roseScale, 0.15, {Scale = 1}) end)
-
-    local camera = workspace.CurrentCamera
-    local fit = 1
-    local function updateFit()
-        local v = camera.ViewportSize
-        fit = math.min(1, v.X * 0.9 / 560, v.Y * 0.75 / 360)
-        if panel.Visible and not busy then panelScale.Scale = fit end
-    end
-    camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateFit)
-    updateFit()
-
-    local RED, DARK = Color3.fromRGB(215, 35, 80), Color3.fromRGB(42, 26, 36)
-    local WHITE = Color3.fromRGB(245, 232, 236)
 
     local function label(parent, text, props)
         local l = make("TextLabel", {
             BackgroundTransparency = 1, Font = Enum.Font.GothamMedium, TextSize = 14,
-            TextColor3 = WHITE, TextXAlignment = Enum.TextXAlignment.Left, Text = text,
-            Size = UDim2.new(1, -8, 0, 22),
+            TextColor3 = WHITE, Text = text, TextXAlignment = Enum.TextXAlignment.Left,
         }, parent)
         if props then for k, v in pairs(props) do l[k] = v end end
         return l
     end
-
     local function button(parent, text, size)
         local b = make("TextButton", {
             Size = size, BorderSizePixel = 0, AutoButtonColor = false, BackgroundColor3 = DARK,
             Font = Enum.Font.GothamMedium, TextSize = 14, TextColor3 = WHITE, Text = text,
         }, parent)
-        round(b, UDim.new(0, 3))
+        round(b)
         return b
     end
-
-    local tabList = make("Frame", {
-        BackgroundTransparency = 1, Position = UDim2.fromOffset(8, 54), Size = UDim2.new(0, 56, 1, -62),
-    }, panel)
-    make("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, tabList)
-
-    local tabs = {}
-    local function showTab(chosen)
-        for _, t in ipairs(tabs) do
-            t.page.Visible = t == chosen
-            tween(t.button, 0.2, {BackgroundColor3 = t == chosen and RED or DARK})
+    local function list(parent, gap)
+        make("UIListLayout", {Padding = UDim.new(0, gap or 6), SortOrder = Enum.SortOrder.LayoutOrder}, parent)
+    end
+    local function scroller(parent, props)
+        local s = make("ScrollingFrame", {
+            BackgroundTransparency = 1, BorderSizePixel = 0, CanvasSize = UDim2.new(),
+            AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 3,
+            ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarImageColor3 = RED,
+        }, parent)
+        if props then for k, v in pairs(props) do s[k] = v end end
+        list(s)
+        return s
+    end
+    local function glow(target)
+        local g = make("UIGradient", {Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 40, 90)),
+            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(60, 0, 25)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 40, 90)),
+        })}, target)
+        local t = TweenService:Create(g, TweenInfo.new(3, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), {Rotation = 360})
+        t:Play()
+        table.insert(spins, t)
+    end
+    local function setEffects(on)
+        effects = on
+        for _, t in ipairs(spins) do
+            if on then t:Play() else t:Pause() end
         end
     end
+    local function isPress(input)
+        return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+    end
+    local function track(input, onMove, onEnd)
+        local mouse = input.UserInputType == Enum.UserInputType.MouseButton1
+        local moving, ending
+        moving = UserInputService.InputChanged:Connect(function(c)
+            if c == input or (mouse and c.UserInputType == Enum.UserInputType.MouseMovement) then onMove(c.Position) end
+        end)
+        ending = input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                moving:Disconnect()
+                ending:Disconnect()
+                if onEnd then onEnd() end
+            end
+        end)
+    end
+    local function draggable(handle, target, onMove)
+        handle.InputBegan:Connect(function(input)
+            if not isPress(input) then return end
+            if target == rose then roseDragged = false end
+            if busy then return end
+            local start, startPos = input.Position, target.Position
+            track(input, function(p)
+                local d = p - start
+                if d.Magnitude < 6 or busy then return end
+                if target == rose then roseDragged = true end
+                target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+                if onMove then onMove(target.Position) end
+            end)
+        end)
+    end
 
-    local function addTab(emoji)
-        local tab = {button = button(tabList, emoji, UDim2.new(1, 0, 0, 40))}
-        tab.button.TextSize = 22
-        tab.page = make("ScrollingFrame", {
-            BackgroundTransparency = 1, BorderSizePixel = 0, Visible = false,
-            Position = UDim2.fromOffset(72, 54), Size = UDim2.new(1, -80, 1, -62),
-            CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-            ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 3,
-            ScrollBarImageColor3 = RED,
-        }, panel)
-        make("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, tab.page)
-        make("UIPadding", {PaddingRight = UDim.new(0, 6)}, tab.page)
+    local prev = playerGui:FindFirstChild("RoseUI_Doey")
+    if prev then prev:Destroy() end
+    local gui = make("ScreenGui", {Name = "RoseUI_Doey", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 9999, ZIndexBehavior = Enum.ZIndexBehavior.Sibling}, playerGui)
+
+    local camera = workspace.CurrentCamera
+    local function getFit()
+        local v = camera.ViewportSize
+        return math.min(1, v.X * 0.9 / W, v.Y * 0.8 / H)
+    end
+    fit = getFit()
+
+    local function closeUI()
+        if busy then return end
+        busy = true
+        if popup then popup:Destroy() popup = nil end
+        local q, i = Enum.EasingStyle.Quad, Enum.EasingDirection.In
+        anim(panelScale, 0.25, {Scale = 0.85 * fit}, q, i)
+        anim(stroke, 0.25, {Transparency = 1}, q, i)
+        local t = anim(panel, 0.25, {GroupTransparency = 1, Position = panelPos + UDim2.fromOffset(0, 30)}, q, i)
+        if t then t.Completed:Wait() end
+        panel.Visible = false
+        rose.Visible = true
+        rose.Rotation = effects and -90 or 0
+        anim(rose, 0.4, {Rotation = 0}, Enum.EasingStyle.Back)
+        local r = anim(roseScale, 0.4, {Scale = 1}, Enum.EasingStyle.Back)
+        if r then r.Completed:Wait() end
+        busy = false
+        log("Window closed")
+    end
+
+    local function openUI()
+        busy = true
+        if rose.Visible then
+            anim(rose, 0.2, {Rotation = 90})
+            local r = anim(roseScale, 0.2, {Scale = 0}, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+            if r then r.Completed:Wait() end
+            rose.Visible = false
+        end
+        panel.Visible = true
+        anim(panel, 0.35, {GroupTransparency = 0, Position = panelPos})
+        anim(stroke, 0.35, {Transparency = 0})
+        local t = anim(panelScale, 0.35, {Scale = fit}, Enum.EasingStyle.Back)
+        if t then t.Completed:Wait() end
+        busy = false
+        log("Window opened")
+    end
+
+    local function showTab(chosen)
+        for _, t in ipairs(tabs) do
+            local on = t == chosen
+            t.page.Visible = on
+            anim(t.button, 0.2, {BackgroundColor3 = on and RED or DARK})
+            anim(t.mark, 0.25, {Size = UDim2.new(0, 4, on and 0.7 or 0, 0)})
+        end
+        log("Tab: " .. tostring(chosen.name))
+    end
+
+    local function addTab(name)
+        local tab = {name = name, button = button(tabList, name, UDim2.new(1, -6, 0, 36))}
+        tab.button.TextSize = (utf8 and utf8.len(name) == 1 or #name <= 4) and 20 or 14
+        tab.mark = make("Frame", {
+            AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 3, 0.5, 0),
+            Size = UDim2.fromOffset(4, 0), BorderSizePixel = 0, BackgroundColor3 = WHITE,
+        }, tab.button)
+        round(tab.mark, 2)
+        tab.page = scroller(panel, {Visible = false, Position = UDim2.fromOffset(128, 54), Size = UDim2.new(1, -136, 1, -62)})
         table.insert(tabs, tab)
         tab.button.Activated:Connect(function() showTab(tab) end)
-        if #tabs == 1 then showTab(tab) end
         return tab.page
+    end
+
+    local function toCode(data)
+        local json = HttpService:JSONEncode(data)
+        return (json:gsub(".", function(c) return string.format("%02X", string.byte(c)) end))
+    end
+    local function fromCode(code)
+        code = tostring(code or ""):gsub("%s", "")
+        if #code == 0 or #code % 2 ~= 0 or code:find("%X") then return nil end
+        local json = code:gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end)
+        local ok, data = pcall(HttpService.JSONDecode, HttpService, json)
+        if ok and type(data) == "table" then return data end
+        return nil
     end
 
     local function addHeader(page, text)
         label(page, text, {Size = UDim2.new(1, -8, 0, 22), Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = Color3.fromRGB(255, 120, 150)})
     end
 
-    local function addToggle(page, text, callback, defaultOn)
+    local function addToggle(page, id, text, callback, defaultOn)
         local row = button(page, "", UDim2.new(1, -8, 0, 40))
         label(row, text, {Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -70, 1, 0)})
-        local track = make("Frame", {
+        local slot = make("Frame", {
             AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0),
-            Size = UDim2.fromOffset(44, 22), BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(12, 8, 12),
+            Size = UDim2.fromOffset(44, 22), BorderSizePixel = 0, BackgroundColor3 = BLACK,
         }, row)
-        round(track, UDim.new(0, 3))
-        local knob = make("Frame", {
-            Position = UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(16, 16),
-            BorderSizePixel = 0, BackgroundColor3 = WHITE,
-        }, track)
-        round(knob, UDim.new(0, 2))
-        local on = defaultOn and true or false
-        if on then
-            knob.Position = UDim2.fromOffset(25, 3)
-            track.BackgroundColor3 = RED
-        end
-        row.Activated:Connect(function()
-            on = not on
-            tween(knob, 0.2, {Position = UDim2.fromOffset(on and 25 or 3, 3)})
-            tween(track, 0.2, {BackgroundColor3 = on and RED or Color3.fromRGB(12, 8, 12)})
+        round(slot)
+        local knob = make("Frame", {Position = UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(16, 16), BorderSizePixel = 0, BackgroundColor3 = WHITE}, slot)
+        round(knob, 2)
+        local on = false
+        local function set(v)
+            if type(v) ~= "boolean" then return end
+            if v == on and controls[id] then
+                -- still allow first set
+            end
+            on = v
             if callback then callback(on) end
-        end)
+            anim(knob, 0.2, {Position = UDim2.fromOffset(on and 25 or 3, 3)})
+            anim(slot, 0.2, {BackgroundColor3 = on and RED or BLACK})
+            log(text .. ": " .. (on and "on" or "off"))
+        end
+        row.Activated:Connect(function() set(not on) end)
+        controls[id] = {get = function() return on end, set = set}
+        if defaultOn then task.defer(function() set(true) end) end
     end
 
-    local function addSlider(page, text, min, max, default, callback)
+    local function addSlider(page, id, text, min, max, default, callback)
         local row = button(page, "", UDim2.new(1, -8, 0, 52))
-        local title = label(row, text .. ": " .. tostring(default), {Position = UDim2.fromOffset(12, 4), Size = UDim2.new(1, -24, 0, 22)})
-        local track = make("Frame", {
-            Position = UDim2.fromOffset(12, 34), Size = UDim2.new(1, -24, 0, 8),
-            BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(12, 8, 12),
-        }, row)
-        local fill = make("Frame", {
-            Size = UDim2.fromScale((default - min) / math.max(max - min, 1e-6), 1),
-            BorderSizePixel = 0, BackgroundColor3 = RED,
-        }, track)
+        local title = label(row, text .. ": " .. default, {Position = UDim2.fromOffset(12, 4), Size = UDim2.new(1, -24, 0, 22)})
+        local bar = make("Frame", {Position = UDim2.fromOffset(12, 34), Size = UDim2.new(1, -24, 0, 8), BorderSizePixel = 0, BackgroundColor3 = BLACK}, row)
+        local fill = make("Frame", {Size = UDim2.fromScale((default - min) / math.max(max - min, 1e-6), 1), BorderSizePixel = 0, BackgroundColor3 = RED}, bar)
         local value = default
-        local function set(x)
-            local a = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
-            local new = min + (max - min) * a
+        local function set(v)
+            if type(v) ~= "number" then return end
             if (max - min) <= 5 then
-                new = math.floor(new * 100 + 0.5) / 100
+                value = math.clamp(math.floor(v * 100 + 0.5) / 100, min, max)
             else
-                new = math.floor(new + 0.5)
+                value = math.clamp(math.floor(v + 0.5), min, max)
             end
-            fill.Size = UDim2.fromScale(a, 1)
-            if new ~= value then
-                value = new
-                title.Text = text .. ": " .. tostring(value)
-                if callback then callback(value) end
-            end
+            fill.Size = UDim2.fromScale((value - min) / math.max(max - min, 1e-6), 1)
+            title.Text = text .. ": " .. value
+            if callback then callback(value) end
+        end
+        local function fromX(x)
+            set(min + (max - min) * math.clamp((x - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1))
         end
         row.InputBegan:Connect(function(input)
-            local kind = input.UserInputType
-            if kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch then return end
+            if not isPress(input) then return end
             page.ScrollingEnabled = false
-            set(input.Position.X)
-            local moving, ending
-            moving = UserInputService.InputChanged:Connect(function(change)
-                if change == input or (kind == Enum.UserInputType.MouseButton1 and change.UserInputType == Enum.UserInputType.MouseMovement) then
-                    set(change.Position.X)
-                end
-            end)
-            ending = input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then
-                    page.ScrollingEnabled = true
-                    moving:Disconnect()
-                    ending:Disconnect()
-                end
+            fromX(input.Position.X)
+            track(input, function(p) fromX(p.X) end, function()
+                page.ScrollingEnabled = true
+                log(text .. ": " .. value)
             end)
         end)
+        controls[id] = {get = function() return value end, set = set}
+        if callback then callback(default) end
     end
 
-    local function addSelector(page, text, options, multi, callback)
-        label(page, text, {Size = UDim2.new(1, -8, 0, 24)})
-        local selected, buttons = {}, {}
-        for _, option in ipairs(options) do
-            local b = button(page, option, UDim2.new(1, -8, 0, 32))
-            buttons[option] = b
-            b.Activated:Connect(function()
-                local turnOn = not selected[option]
-                if not multi then table.clear(selected) end
-                selected[option] = turnOn or nil
-                for name, other in pairs(buttons) do
-                    tween(other, 0.2, {BackgroundColor3 = selected[name] and RED or DARK})
-                end
-                if callback then callback(selected) end
-            end)
+    local function addSelector(page, id, text, options, multi, callback)
+        local row = button(page, "", UDim2.new(1, -8, 0, 44))
+        local caption = label(row, "", {Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 1, 0), TextTruncate = Enum.TextTruncate.AtEnd})
+        local selected = {}
+        local function get()
+            local result = {}
+            for _, o in ipairs(options) do
+                if selected[o] then table.insert(result, o) end
+            end
+            return result
         end
-        return selected, buttons
+        local function changed()
+            local count = #get()
+            caption.Text = text .. ": " .. count .. " selected"
+            if callback then callback(get()) end
+            log(text .. ": " .. (count > 0 and table.concat(get(), ", ") or "None"))
+        end
+        local function set(v)
+            if type(v) ~= "table" then return end
+            table.clear(selected)
+            for _, o in ipairs(options) do
+                if table.find(v, o) then
+                    selected[o] = true
+                    if not multi then break end
+                end
+            end
+            changed()
+        end
+        caption.Text = text .. ": 0 selected"
+        row.Activated:Connect(function()
+            if popup then return end
+            popup = make("TextButton", {
+                Size = UDim2.fromScale(1, 1), ZIndex = 10, Text = "", AutoButtonColor = false,
+                BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 1,
+            }, panel)
+            anim(popup, 0.2, {BackgroundTransparency = 0.35})
+            local box = make("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = CENTER, Size = UDim2.fromOffset(280, 240), BackgroundColor3 = BLACK, Active = true}, popup)
+            round(box)
+            make("UIStroke", {Color = RED, Thickness = 2}, box)
+            local scale = make("UIScale", {Scale = 0.7}, box)
+            anim(scale, 0.25, {Scale = 1}, Enum.EasingStyle.Back)
+            label(box, text, {Position = UDim2.fromOffset(12, 6), Size = UDim2.new(1, -50, 0, 30), Font = Enum.Font.GothamBold})
+            local x = button(box, "×", UDim2.fromOffset(28, 28))
+            x.Position = UDim2.new(1, -36, 0, 7)
+            x.TextSize = 22
+            local function shut()
+                if popup then popup:Destroy() popup = nil end
+            end
+            x.Activated:Connect(shut)
+            local items = scroller(box, {Position = UDim2.fromOffset(10, 42), Size = UDim2.new(1, -20, 1, multi and -90 or -50)})
+            for _, o in ipairs(options) do
+                local b = button(items, o, UDim2.new(1, -8, 0, 34))
+                b.BackgroundColor3 = selected[o] and RED or DARK
+                b.Activated:Connect(function()
+                    if multi then
+                        selected[o] = (not selected[o]) or nil
+                        anim(b, 0.15, {BackgroundColor3 = selected[o] and RED or DARK})
+                        changed()
+                    else
+                        set({o})
+                        shut()
+                    end
+                end)
+            end
+            if multi then
+                local done = button(box, "Done", UDim2.new(1, -20, 0, 34))
+                done.Position = UDim2.new(0, 10, 1, -42)
+                done.Activated:Connect(shut)
+            end
+        end)
+        controls[id] = {get = get, set = set}
     end
 
     local function addAction(page, text, callback)
@@ -3483,280 +3617,318 @@ do
         return b
     end
 
-    local tabAB  = addTab("🛡️")
-    local tabESP = addTab("👁️")
-    local tabSTM = addTab("⚡")
-    local tabSRV = addTab("👤")
-    local tabAIM = addTab("🎯")
-    local tabKIL = addTab("💀")
-    local tabGEN = addTab("🔧")
-    local tabMSC = addTab("⚙️")
+    -- Loading screen + staged build
+    local loader = make("CanvasGroup", {AnchorPoint = Vector2.new(0.5, 0.5), Position = CENTER, Size = UDim2.fromOffset(320, 200), BackgroundColor3 = BLACK, GroupTransparency = 1}, gui)
+    round(loader, 6)
+    local loaderScale = make("UIScale", {Scale = 0.7 * fit}, loader)
+    local function centered(parent, text, y, size)
+        return label(parent, text, {Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, 0, 0, size + 14), TextSize = size, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Center})
+    end
+    local flower = centered(loader, "🥀", 40, 60)
+    local name = centered(loader, "Doey hub", 125, 28)
+    anim(loader, 0.5, {GroupTransparency = 0})
+    anim(loaderScale, 0.5, {Scale = fit}, Enum.EasingStyle.Back)
+    task.wait(0.9)
+    anim(flower, 0.4, {Position = UDim2.fromOffset(0, 12)}, Enum.EasingStyle.Back)
+    anim(name, 0.35, {Position = UDim2.fromOffset(0, -40), TextTransparency = 1}, Enum.EasingStyle.Quint, Enum.EasingDirection.In)
+    task.wait(0.35)
+    local status = centered(loader, "Loading features", 220, 18)
+    local back = make("Frame", {Position = UDim2.fromOffset(30, 250), Size = UDim2.new(1, -60, 0, 10), BackgroundColor3 = DARK, BorderSizePixel = 0}, loader)
+    round(back)
+    local fillBar = make("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = RED, BorderSizePixel = 0}, back)
+    round(fillBar)
+    anim(status, 0.35, {Position = UDim2.fromOffset(0, 100)})
+    anim(back, 0.4, {Position = UDim2.fromOffset(30, 145)})
+    task.wait(0.35)
 
-    -- Auto Block
-    addHeader(tabAB, "Auto Block")
-    addToggle(tabAB, "Enable Auto Block", function(on)
-        _G.AutoBlockEnabled = on and true or false
-        Settings.AutoBlock = _G.AutoBlockEnabled
-        if _G.AutoBlockEnabled then
-            if (_G.AutoBlockFilterMode or "Name filter") == "Name filter" then
-                pcall(SyncABDetect)
-                pcall(StopIDFilter)
-            else
-                pcall(SyncIDFilter)
-            end
-        else
-            pcall(StopIDFilter)
-        end
-    end)
-    addSelector(tabAB, "Filter Mode (one only)", {"Name filter", "Ids filter"}, false, function(sel)
-        local mode = next(sel)
-        if not mode then return end
-        _G.AutoBlockFilterMode = mode
-        if mode == "Name filter" then
-            pcall(StopIDFilter)
-            if _G.AutoBlockEnabled then pcall(SyncABDetect) end
-            Notify("Auto Block", "Name filter active", 2)
-        else
-            if _G.AutoBlockEnabled then pcall(SyncIDFilter) end
-            Notify("Auto Block", "Ids filter active", 2)
-        end
-    end)
-    addSelector(tabAB, "Ability Type", {"Guest 1337", "007n7"}, false, function(sel)
-        local m = next(sel)
-        if m then _G.BlockMode = m end
-    end)
-    addHeader(tabAB, "Hitbox (Name filter)")
-    addSlider(tabAB, "Length", 2, 20, 9, function(v) Settings.HitboxLength = v end)
-    addSlider(tabAB, "Width", 2, 16, 6, function(v) Settings.HitboxWidth = v end)
-    addSlider(tabAB, "Height", 2, 16, 7, function(v) Settings.HitboxHeight = v end)
-    addToggle(tabAB, "Show Hitbox Visual", function(on) Settings.ShowHitboxVisual = on end, true)
-    addSlider(tabAB, "Hitbox Transparency", 0, 1, 0.45, function(v) Settings.HitboxTransparency = v end)
-    addSlider(tabAB, "Block Range", 10, 60, 28, function(v) _G.VortexBlockRange = v end)
-    addHeader(tabAB, "Ids Filter Settings")
-    addToggle(tabAB, "Auto Punch after Block", function(on)
-        if IDF and IDF.settings then IDF.settings.autoPunch = on end
-    end)
-    addSlider(tabAB, "Max Distance", 6, 30, 14, function(v) if IDF and IDF.settings then IDF.settings.maxDistance = v end end)
-    addSlider(tabAB, "Attack Window", 0.2, 1.5, 0.65, function(v) if IDF and IDF.settings then IDF.settings.attackWindow = v end end)
-    addSlider(tabAB, "Block Cooldown", 0.3, 3, 1, function(v) if IDF and IDF.settings then IDF.settings.cooldown = v end end)
-    addSlider(tabAB, "Prediction", 0, 1, 0.25, function(v) if IDF and IDF.settings then IDF.settings.prediction = v end end)
-    addSlider(tabAB, "Facing Angle", 15, 90, 45, function(v) if IDF and IDF.settings then IDF.settings.facingAngle = v end end)
-    addSlider(tabAB, "Punch Delay", 0, 0.5, 0.1, function(v) if IDF and IDF.settings then IDF.settings.punchDelay = v end end)
-    addAction(tabAB, "Rescan Asset Configs", function()
-        pcall(IDF_ScanAllConfigs)
-        local n = 0
-        if IDF and IDF.maps and IDF.maps.animations then for _ in pairs(IDF.maps.animations) do n += 1 end end
-        Notify("Ids filter", "Rescanned. Attack anim IDs: " .. tostring(n), 3)
-    end)
-    addHeader(tabAB, "HDT")
-    addToggle(tabAB, "Enable HDT", function(on)
-        HDT.enabled = on
-        if on then HDT_StartWatcher() else HDT_StopWatcher() end
-    end)
-    addToggle(tabAB, "Require Recent Damage", function(on) HDT.requireDamage = on end)
-    addSlider(tabAB, "HDT Speed", 10, 80, 40, function(v) HDT.speed = v end)
-    addSlider(tabAB, "HDT Delay", 0, 1, 0.05, function(v) HDT.delay = v end)
-    addSlider(tabAB, "HDT Duration", 0.1, 2, 0.6, function(v) HDT.duration = v end)
-    addHeader(tabAB, "Auto Parry")
-    addToggle(tabAB, "Enable Auto Parry", function(on) AutoParry.Enabled = on end)
-    addSlider(tabAB, "Parry Delay", 0, 5, 2, function(v) AutoParry.Delay = v end)
-
-    -- ESP
-    addHeader(tabESP, "Player ESP")
-    addToggle(tabESP, "Killer ESP", function(on) ESP.killers = on; if not on then ESP_clearKind("killers") end end)
-    addToggle(tabESP, "Survivor ESP", function(on) ESP.survivors = on; if not on then ESP_clearKind("survivors") end end)
-    addHeader(tabESP, "World ESP")
-    addToggle(tabESP, "Generator ESP", function(on) ESP.generators = on; if not on then ESP_clearKind("generators") end end)
-    addToggle(tabESP, "Generator Fill", function(on) ESP.genFill = on end, true)
-    addToggle(tabESP, "Generator Outline", function(on) ESP.genOutline = on end, true)
-    addToggle(tabESP, "Green When Done (100%)", function(on) ESP.genGreenDone = on end, true)
-    addToggle(tabESP, "Item ESP", function(on) ESP.items = on; if not on then ESP_clearKind("items") end end)
-    addToggle(tabESP, "Trap / Hazard ESP", function(on) ESP.traps = on; if not on then ESP_clearKind("traps") end end)
-
-    -- Stamina
-    addHeader(tabSTM, "Stamina")
-    addToggle(tabSTM, "Auto Unsprint", function(on) getgenv().SM_Enabled = on end)
-    addSlider(tabSTM, "Unsprint Threshold", 1, 100, 20, function(v) getgenv().SM_Threshold = v end)
-    addToggle(tabSTM, "Custom Stamina Values", function(on) getgenv().SM_Custom = on end)
-    addSlider(tabSTM, "Max Stamina", 50, 200, 100, function(v) getgenv().SM_MaxStamina = v end)
-    addSlider(tabSTM, "Sprint Speed", 16, 40, 26, function(v) getgenv().SM_SprintSpeed = v end)
-    addSlider(tabSTM, "Stamina Gain", 1, 50, 20, function(v) getgenv().SM_StaminaGain = v end)
-    addSlider(tabSTM, "Stamina Loss", 1, 50, 10, function(v) getgenv().SM_StaminaLoss = v end)
-
-    -- Survivor
-    addHeader(tabSRV, "Vee")
-    addToggle(tabSRV, "Auto Trick", function(on)
-        Vee.AutoTrick = on
-        if on then VeerATStart() else VeerATStop() end
-    end)
-    addToggle(tabSRV, "Skate Control", function(on)
-        Vee.SkateControl = on
-        Vee_SkateControl(on)
-    end)
-    addHeader(tabSRV, "Two Time")
-    addToggle(tabSRV, "Enable Backstab Place", function(on)
-        if on then TT_Start() else TT_Stop() end
-    end)
-    addSlider(tabSRV, "Start Delay", 0, 0.2, 0.007, function(v) TT.startDelay = v end)
-    addSlider(tabSRV, "Duration", 0.3, 3, 1.35, function(v) TT.duration = v end)
-    addSlider(tabSRV, "Behind Distance", 1, 8, 3.45, function(v) TT.behind = v end)
-
-    -- Aimbot
-    addHeader(tabAIM, "Aimbot")
-    addToggle(tabAIM, "Enable Auto Aim", function(on)
-        if KillerState.isKiller then
-            AimbotSettings.GlobalAimbotEnabled = false
-            pcall(GH_Aimbot_Stop)
-            return
-        end
-        AimbotSettings.GlobalAimbotEnabled = on
-        if on then GH_Aimbot_Start() else GH_Aimbot_Stop() end
-        GH_Aimbot_ApplySelection()
-    end)
-    addSelector(tabAIM, "Aim Mode", {"Character Lock", "Char + Cam Lock"}, false, function(sel)
-        local c = next(sel)
-        if c then AimbotSettings.GlobalAimbotMode = c; GH_Aimbot.GlobalMode = c end
-    end)
-    addSelector(tabAIM, "Select Aimbots", {"Guest1337", "Shedlekey", "TwoTime", "Chance", "Pizza", "JaneDoe"}, true, function(sel)
-        local list = {}
-        for name in pairs(sel) do list[#list + 1] = name end
-        GH_Aimbot.Selected = list
-        GH_Aimbot_ApplySelection()
-        if AimbotSettings.GlobalAimbotEnabled then
-            if #list > 0 then pcall(GH_Aimbot_Start) else pcall(GH_Aimbot_Stop) end
-        end
-    end)
-    local function aimChar(name, defLock, defPred, hasDist, defDist)
-        addHeader(tabAIM, name)
-        addSlider(tabAIM, name .. " Lock", 0.1, 5, defLock, function(v)
-            AimbotSettings["AimbotGH_LockDuration_" .. name] = v
-            if GH_Aimbot.AimbotValues[name] then GH_Aimbot.AimbotValues[name].LockDuration = v end
-        end)
-        addSlider(tabAIM, name .. " Prediction", 0, 10, defPred, function(v)
-            AimbotSettings["AimbotGH_Prediction_" .. name] = v
-            if GH_Aimbot.AimbotValues[name] then GH_Aimbot.AimbotValues[name].Prediction = v end
-        end)
-        if hasDist then
-            addSlider(tabAIM, name .. " Distance", 10, 200, defDist, function(v)
-                if GH_Aimbot.AimbotValues[name] then GH_Aimbot.AimbotValues[name].Distance = v end
+    local pages = {}
+    local steps = {
+        {"window", function()
+            panel = make("CanvasGroup", {AnchorPoint = Vector2.new(0.5, 0.5), Position = CENTER, Size = UDim2.fromOffset(W, H), BackgroundColor3 = Color3.fromRGB(20, 11, 17), BorderSizePixel = 0, Visible = false, GroupTransparency = 1}, gui)
+            round(panel)
+            stroke = make("UIStroke", {Color = Color3.new(1, 1, 1), Thickness = 3, Transparency = 1}, panel)
+            glow(stroke)
+            panelScale = make("UIScale", {Scale = 0.85 * fit}, panel)
+            local bar = make("Frame", {Size = UDim2.new(1, 0, 0, 44), BackgroundColor3 = BLACK, BorderSizePixel = 0}, panel)
+            label(bar, "🥀 Doey hub", {Position = UDim2.fromOffset(16, 0), Size = UDim2.new(1, -70, 1, 0), Font = Enum.Font.GothamBold, TextSize = 18})
+            local close = button(bar, "×", UDim2.fromOffset(30, 30))
+            close.Position = UDim2.new(1, -38, 0, 7)
+            close.TextSize = 24
+            close.Activated:Connect(closeUI)
+            close.MouseEnter:Connect(function() anim(close, 0.15, {BackgroundColor3 = RED}) end)
+            close.MouseLeave:Connect(function() anim(close, 0.15, {BackgroundColor3 = DARK}) end)
+            local accent = make("Frame", {Position = UDim2.fromOffset(0, 44), Size = UDim2.new(1, 0, 0, 2), BorderSizePixel = 0, BackgroundColor3 = Color3.new(1, 1, 1)}, panel)
+            glow(accent)
+            draggable(bar, panel, function(p) panelPos = p end)
+        end},
+        {"open button", function()
+            rose = make("TextButton", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 60, 0.5, 0), Size = UDim2.fromOffset(84, 48), BackgroundColor3 = Color3.new(0, 0, 0), AutoButtonColor = false, Text = "🥀", TextSize = 30, Visible = false}, gui)
+            round(rose)
+            glow(make("UIStroke", {Color = Color3.new(1, 1, 1), Thickness = 3, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, rose))
+            roseScale = make("UIScale", {Scale = 0}, rose)
+            draggable(rose, rose, function() end)
+            rose.MouseEnter:Connect(function() anim(roseScale, 0.15, {Scale = 1.12}) end)
+            rose.MouseLeave:Connect(function() if not busy then anim(roseScale, 0.15, {Scale = 1}) end end)
+            rose.Activated:Connect(function()
+                if not roseDragged and not busy then openUI() end
             end)
-        end
-    end
-    aimChar("Guest1337", 1.3, 0, true, 50)
-    aimChar("Shedlekey", 1.3, 0, false, 50)
-    aimChar("TwoTime", 1.3, 0, false, 50)
-    aimChar("Chance", 1.3, 0, false, 50)
-    aimChar("Pizza", 1.3, 0, false, 50)
-    aimChar("JaneDoe", 1.3, 0, true, 50)
-
-    -- Killer
-    addHeader(tabKIL, "Killer helpers")
-    addToggle(tabKIL, "Auto Ability", function(on) if t5 then t5.Enabled = on end end)
-    addSlider(tabKIL, "Ability Range", 5, 60, 30, function(v) if t5 then t5.Range = v end end)
-    addToggle(tabKIL, "Auto Raging Pace", function(on) if t11 then t11.Enabled = on end end)
-    addSlider(tabKIL, "Raging Range", 5, 45, 18, function(v) if t11 then t11.Range = v end end)
-
-    -- Gen
-    addHeader(tabGEN, "Auto Gen")
-    addToggle(tabGEN, "Enable Auto Gen", function(on)
-        local okCall, res = pcall(function()
-            if on then
-                local ok = GS_Enable()
-                if not ok then
-                    Settings.GS_Enabled = false
-                    Notify("Doey hub", "Auto Gen modules not found / not ready.", 4)
-                    return false
+        end},
+        {"tabs", function()
+            tabList = scroller(panel, {Position = UDim2.fromOffset(8, 54), Size = UDim2.new(0, 112, 1, -62)})
+            pages.ab = addTab("🛡️")
+            pages.esp = addTab("👁️")
+            pages.stm = addTab("⚡")
+            pages.srv = addTab("👤")
+            pages.aim = addTab("🎯")
+            pages.kil = addTab("💀")
+            pages.gen = addTab("🔧")
+            pages.cfg = addTab("💾")
+            pages.con = addTab("📜")
+            pages.msc = addTab("⚙️")
+        end},
+        {"auto block", function()
+            local p = pages.ab
+            addHeader(p, "Auto Block")
+            addToggle(p, "ab_enable", "Enable Auto Block", function(on)
+                _G.AutoBlockEnabled = on
+                Settings.AutoBlock = on
+                if on then
+                    if (_G.AutoBlockFilterMode or "Name filter") == "Name filter" then
+                        pcall(SyncABDetect); pcall(StopIDFilter)
+                    else
+                        pcall(SyncIDFilter)
+                    end
+                else
+                    pcall(StopIDFilter)
                 end
-                Notify("Doey hub", "Auto Gen enabled", 2)
-                return true
-            else
-                GS_Disable()
-                return true
-            end
-        end)
-        if not okCall then
-            Settings.GS_Enabled = false
-            warn("[Doey AutoGen] toggle error:", res)
-            Notify("Doey hub", "Auto Gen failed safely — script still running.", 4)
-        end
-    end)
-    addHeader(tabGEN, "Speed (higher = slower)")
-    addSlider(tabGEN, "Start Delay", 0, 2, 0.25, function(v) Settings.GS_StartDelay = v end)
-    addSlider(tabGEN, "Flow Delay", 0, 1, 0.12, function(v) Settings.GS_FlowDelay = v end)
-    addSlider(tabGEN, "Connect Delay", 0, 1, 0.12, function(v) Settings.GS_ConnectDelay = v end)
-    addSlider(tabGEN, "Gear Delay", 0, 1, 0.10, function(v) Settings.GS_GearDelay = v end)
-    addSlider(tabGEN, "Lock Delay", 0, 1, 0.15, function(v) Settings.GS_LockDelay = v end)
+            end)
+            addSelector(p, "ab_filter", "Filter Mode", {"Name filter", "Ids filter"}, false, function(sel)
+                local mode = sel[1]
+                if not mode then return end
+                _G.AutoBlockFilterMode = mode
+                if mode == "Name filter" then
+                    pcall(StopIDFilter)
+                    if _G.AutoBlockEnabled then pcall(SyncABDetect) end
+                else
+                    if _G.AutoBlockEnabled then pcall(SyncIDFilter) end
+                end
+            end)
+            addSelector(p, "ab_ability", "Ability Type", {"Guest 1337", "007n7"}, false, function(sel)
+                if sel[1] then _G.BlockMode = sel[1] end
+            end)
+            addHeader(p, "Hitbox (Name filter)")
+            addSlider(p, "ab_len", "Length", 2, 20, 9, function(v) Settings.HitboxLength = v end)
+            addSlider(p, "ab_wid", "Width", 2, 16, 6, function(v) Settings.HitboxWidth = v end)
+            addSlider(p, "ab_hei", "Height", 2, 16, 7, function(v) Settings.HitboxHeight = v end)
+            addToggle(p, "ab_vis", "Show Hitbox Visual", function(on) Settings.ShowHitboxVisual = on end, true)
+            addSlider(p, "ab_range", "Block Range", 10, 60, 28, function(v) _G.VortexBlockRange = v end)
+            addHeader(p, "Ids Filter")
+            addToggle(p, "idf_punch", "Auto Punch after Block", function(on) if IDF and IDF.settings then IDF.settings.autoPunch = on end end)
+            addSlider(p, "idf_dist", "Max Distance", 6, 30, 14, function(v) if IDF and IDF.settings then IDF.settings.maxDistance = v end end)
+            addSlider(p, "idf_win", "Attack Window", 0.2, 1.5, 0.65, function(v) if IDF and IDF.settings then IDF.settings.attackWindow = v end end)
+            addSlider(p, "idf_cd", "Block Cooldown", 0.3, 3, 1, function(v) if IDF and IDF.settings then IDF.settings.cooldown = v end end)
+            addSlider(p, "idf_pred", "Prediction", 0, 1, 0.25, function(v) if IDF and IDF.settings then IDF.settings.prediction = v end end)
+            addSlider(p, "idf_ang", "Facing Angle", 15, 90, 45, function(v) if IDF and IDF.settings then IDF.settings.facingAngle = v end end)
+            addAction(p, "Rescan Asset Configs", function()
+                pcall(IDF_ScanAllConfigs)
+                log("Ids filter rescanned")
+            end)
+            addHeader(p, "HDT / Parry")
+            addToggle(p, "hdt", "Enable HDT", function(on)
+                HDT.enabled = on
+                if on then HDT_StartWatcher() else HDT_StopWatcher() end
+            end)
+            addSlider(p, "hdt_spd", "HDT Speed", 10, 80, 40, function(v) HDT.speed = v end)
+            addSlider(p, "hdt_dur", "HDT Duration", 0.1, 2, 0.6, function(v) HDT.duration = v end)
+            addToggle(p, "parry", "Enable Auto Parry", function(on) AutoParry.Enabled = on end)
+            addSlider(p, "parry_d", "Parry Delay", 0, 5, 2, function(v) AutoParry.Delay = v end)
+            addHeader(p, "Hitbox Expander")
+            addToggle(p, "hbx", "Hitbox Expander", function(on) HBX_SetEnabled(on) end)
+            addSlider(p, "hbx_sz", "Expand Size (1-45)", 1, 45, 15, function(v) HBX_SetSize(v) end)
+        end},
+        {"esp", function()
+            local p = pages.esp
+            addHeader(p, "Player ESP")
+            addToggle(p, "esp_k", "Killer ESP", function(on) ESP.killers = on; if not on then ESP_clearKind("killers") end end)
+            addToggle(p, "esp_s", "Survivor ESP", function(on) ESP.survivors = on; if not on then ESP_clearKind("survivors") end end)
+            addHeader(p, "World ESP")
+            addToggle(p, "esp_g", "Generator ESP", function(on) ESP.generators = on; if not on then ESP_clearKind("generators") end end)
+            addToggle(p, "esp_gf", "Generator Fill", function(on) ESP.genFill = on end, true)
+            addToggle(p, "esp_go", "Generator Outline", function(on) ESP.genOutline = on end, true)
+            addToggle(p, "esp_gg", "Green When Done", function(on) ESP.genGreenDone = on end, true)
+            addToggle(p, "esp_i", "Item ESP", function(on) ESP.items = on; if not on then ESP_clearKind("items") end end)
+            addToggle(p, "esp_t", "Trap ESP", function(on) ESP.traps = on; if not on then ESP_clearKind("traps") end end)
+        end},
+        {"stamina survivor", function()
+            local p = pages.stm
+            addHeader(p, "Stamina")
+            addToggle(p, "sm_en", "Auto Unsprint", function(on) getgenv().SM_Enabled = on end)
+            addSlider(p, "sm_th", "Unsprint Threshold", 1, 100, 20, function(v) getgenv().SM_Threshold = v end)
+            addSlider(p, "sm_max", "Max Stamina", 50, 200, 100, function(v) getgenv().SM_MaxStamina = v end)
+            addSlider(p, "sm_spd", "Sprint Speed", 16, 40, 26, function(v) getgenv().SM_SprintSpeed = v end)
+            local s = pages.srv
+            addHeader(s, "Vee")
+            addToggle(s, "vee_trick", "Auto Trick", function(on)
+                Vee.AutoTrick = on
+                if on then VeerATStart() else VeerATStop() end
+            end)
+            addToggle(s, "vee_skate", "Skate Control", function(on)
+                Vee.SkateControl = on
+                Vee_SkateControl(on)
+            end)
+            addHeader(s, "Two Time V3")
+            addToggle(s, "tt_en", "Enable Backstab Place", function(on)
+                if on then TT_Start() else TT_Stop() end
+            end)
+            addSlider(s, "tt_sd", "Start Delay", 0, 0.2, 0.007, function(v) TT.startDelay = v end)
+            addSlider(s, "tt_dur", "Duration", 0.3, 3, 1.35, function(v) TT.duration = v end)
+            addSlider(s, "tt_beh", "Behind Distance", 1, 8, 3.45, function(v) TT.behind = v end)
+        end},
+        {"aimbot killer gen", function()
+            local p = pages.aim
+            addHeader(p, "Aimbot")
+            addToggle(p, "aim_en", "Enable Auto Aim", function(on)
+                if KillerState.isKiller then
+                    AimbotSettings.GlobalAimbotEnabled = false
+                    pcall(GH_Aimbot_Stop)
+                    return
+                end
+                AimbotSettings.GlobalAimbotEnabled = on
+                if on then GH_Aimbot_Start() else GH_Aimbot_Stop() end
+                GH_Aimbot_ApplySelection()
+            end)
+            addSelector(p, "aim_mode", "Aim Mode", {"Character Lock", "Char + Cam Lock"}, false, function(sel)
+                if sel[1] then AimbotSettings.GlobalAimbotMode = sel[1]; GH_Aimbot.GlobalMode = sel[1] end
+            end)
+            addSelector(p, "aim_sel", "Select Aimbots", {"Guest1337", "Shedlekey", "TwoTime", "Chance", "Pizza", "JaneDoe"}, true, function(sel)
+                GH_Aimbot.Selected = sel
+                GH_Aimbot_ApplySelection()
+            end)
+            local k = pages.kil
+            addHeader(k, "Killer")
+            addToggle(k, "kil_ab", "Auto Ability", function(on) if t5 then t5.Enabled = on end end)
+            addSlider(k, "kil_ar", "Ability Range", 5, 60, 30, function(v) if t5 then t5.Range = v end end)
+            addToggle(k, "kil_rp", "Auto Raging Pace", function(on) if t11 then t11.Enabled = on end end)
+            addSlider(k, "kil_rr", "Raging Range", 5, 45, 18, function(v) if t11 then t11.Range = v end end)
+            local g = pages.gen
+            addHeader(g, "Auto Gen")
+            addToggle(g, "gs_en", "Enable Auto Gen", function(on)
+                local ok, res = pcall(function()
+                    if on then
+                        if not GS_Enable() then
+                            Settings.GS_Enabled = false
+                            Notify("Doey hub", "Auto Gen not ready", 3)
+                            return
+                        end
+                        Notify("Doey hub", "Auto Gen enabled", 2)
+                    else
+                        GS_Disable()
+                    end
+                end)
+                if not ok then Settings.GS_Enabled = false; log("Auto Gen error: " .. tostring(res)) end
+            end)
+            addSlider(g, "gs_start", "Start Delay", 0, 2, 0.25, function(v) Settings.GS_StartDelay = v end)
+            addSlider(g, "gs_flow", "Flow Delay", 0, 1, 0.12, function(v) Settings.GS_FlowDelay = v end)
+            addSlider(g, "gs_conn", "Connect Delay", 0, 1, 0.12, function(v) Settings.GS_ConnectDelay = v end)
+            addSlider(g, "gs_gear", "Gear Delay", 0, 1, 0.10, function(v) Settings.GS_GearDelay = v end)
+            addSlider(g, "gs_lock", "Lock Delay", 0, 1, 0.15, function(v) Settings.GS_LockDelay = v end)
+        end},
+        {"console config misc", function()
+            local row = make("Frame", {Size = UDim2.new(1, -8, 0, 34), BackgroundTransparency = 1, LayoutOrder = 1}, pages.con)
+            local clear = button(row, "Clear", UDim2.new(0.5, -3, 1, 0))
+            local copy = button(row, "Copy", UDim2.new(0.5, -3, 1, 0))
+            copy.Position = UDim2.new(0.5, 3, 0, 0)
+            consoleBox = make("TextBox", {LayoutOrder = 2, Size = UDim2.new(1, -8, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = BLACK, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 13, TextColor3 = WHITE, TextWrapped = true, MultiLine = true, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Text = table.concat(logs, "\n")}, pages.con)
+            round(consoleBox)
+            clear.Activated:Connect(function()
+                table.clear(logs)
+                consoleBox.Text = ""
+            end)
+            copy.Activated:Connect(function()
+                if setclipboard then pcall(setclipboard, table.concat(logs, "\n")) end
+                consoleBox:CaptureFocus()
+                consoleBox.SelectionStart = 1
+                consoleBox.CursorPosition = #consoleBox.Text + 1
+                log("Console copied")
+            end)
+            consoleBox.FocusLost:Connect(function() consoleBox.Text = table.concat(logs, "\n") end)
 
-    -- Misc
-    addHeader(tabMSC, "Display")
-    addToggle(tabMSC, "Fullbright", function(on) _G.Fullbright = on end)
-    addToggle(tabMSC, "No Fog", function(on) _G.NoFog = on end)
-    addToggle(tabMSC, "FPS Boost", function(on) pcall(v208, on) end)
-    addHeader(tabMSC, "Other")
-    addAction(tabMSC, "Fake Block", function() pcall(fireBlockRemote) end)
-    addSlider(tabMSC, "Unlock Zoom Distance", 0, 100, 10, function(v)
-        LocalPlayer.CameraMaxZoomDistance = StarterPlayer.CameraMaxZoomDistance + (v * 0.25)
-    end)
-    addHeader(tabMSC, "Window")
-    addAction(tabMSC, "Unload Script", function()
-        pcall(StopABDetect)
-        pcall(StopIDFilter)
-        pcall(HDT_StopWatcher)
-        pcall(GH_Aimbot_Stop)
-        pcall(VeerATStop)
-        pcall(TT_Stop)
-        pcall(GS_Disable)
-        pcall(function() gui:Destroy() end)
-        Notify("Doey hub", "Unloaded", 2)
-    end)
+            local cfg = pages.cfg
+            local save = button(cfg, "Save config (make code)", UDim2.new(1, -8, 0, 36))
+            local code = make("TextBox", {Size = UDim2.new(1, -8, 0, 90), BackgroundColor3 = BLACK, BorderSizePixel = 0, Font = Enum.Font.Code, TextSize = 13, TextColor3 = WHITE, TextWrapped = true, MultiLine = true, ClearTextOnFocus = false, Text = "", PlaceholderText = "Paste config code here"}, cfg)
+            round(code)
+            local loadBtn = button(cfg, "Load config", UDim2.new(1, -8, 0, 36))
+            save.Activated:Connect(function()
+                local data = {}
+                for id, c in pairs(controls) do data[id] = c.get() end
+                code.Text = toCode(data)
+                code:CaptureFocus()
+                code.SelectionStart = 1
+                code.CursorPosition = #code.Text + 1
+                if setclipboard then pcall(setclipboard, code.Text) end
+                log("Config saved / copied")
+            end)
+            loadBtn.Activated:Connect(function()
+                local data = fromCode(code.Text)
+                if not data then
+                    log("Load failed: invalid code")
+                    loadBtn.Text = "Invalid code"
+                else
+                    for id, v in pairs(data) do
+                        if controls[id] then pcall(function() controls[id].set(v) end) end
+                    end
+                    log("Config loaded")
+                    loadBtn.Text = "Loaded!"
+                end
+                task.wait(1.2)
+                loadBtn.Text = "Load config"
+            end)
 
-    local function closeUI()
-        if busy then return end
-        busy = true
-        local quad, into = Enum.EasingStyle.Quad, Enum.EasingDirection.In
-        tween(panelScale, 0.25, {Scale = 0.85 * fit}, quad, into)
-        tween(stroke, 0.25, {Transparency = 1}, quad, into)
-        tween(panel, 0.25, {GroupTransparency = 1, Position = panelPos + UDim2.fromOffset(0, 30)}, quad, into).Completed:Wait()
-        panel.Visible = false
-        roseBtn.Visible = true
-        roseBtn.Rotation = -90
-        tween(roseBtn, 0.4, {Rotation = 0}, Enum.EasingStyle.Back)
-        tween(roseScale, 0.4, {Scale = 1}, Enum.EasingStyle.Back).Completed:Wait()
-        busy = false
+            local m = pages.msc
+            addHeader(m, "Display")
+            addToggle(m, "fb", "Fullbright", function(on) _G.Fullbright = on end)
+            addToggle(m, "nf", "No Fog", function(on) _G.NoFog = on end)
+            addToggle(m, "fps", "FPS Boost", function(on) pcall(v208, on) end)
+            addToggle(m, "noFx", "Disable effects", function(on) setEffects(not on) end)
+            addAction(m, "Fake Block", function() pcall(fireBlockRemote) end)
+            addSlider(m, "zoom", "Unlock Zoom", 0, 100, 10, function(v)
+                LocalPlayer.CameraMaxZoomDistance = StarterPlayer.CameraMaxZoomDistance + (v * 0.25)
+            end)
+            addAction(m, "Unload Script", function()
+                pcall(StopABDetect); pcall(StopIDFilter); pcall(HDT_StopWatcher)
+                pcall(GH_Aimbot_Stop); pcall(VeerATStop); pcall(TT_Stop); pcall(GS_Disable)
+                pcall(function() HBX_SetEnabled(false) end)
+                pcall(function() gui:Destroy() end)
+                log("Unloaded")
+            end)
+            camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+                fit = getFit()
+                if panel.Visible and not busy then panelScale.Scale = fit end
+            end)
+            UserInputService.InputBegan:Connect(function(input, gp)
+                if gp then return end
+                if input.KeyCode == Enum.KeyCode.RightShift then
+                    if panel.Visible then closeUI() else openUI() end
+                end
+            end)
+        end},
+    }
+
+    local failed = 0
+    for i, step in ipairs(steps) do
+        status.Text = "Loading " .. step[1] .. "..."
+        local ok, err = pcall(step[2])
+        if ok then log("Loaded " .. step[1]) else failed += 1; log("Failed " .. step[1] .. ": " .. tostring(err)); warn(err) end
+        anim(fillBar, 0.15, {Size = UDim2.fromScale(i / #steps, 1)})
+        task.wait(0.12)
     end
-
-    local function openUI()
-        if busy then return end
-        busy = true
-        tween(roseBtn, 0.2, {Rotation = 90})
-        tween(roseScale, 0.2, {Scale = 0}, Enum.EasingStyle.Back, Enum.EasingDirection.In).Completed:Wait()
-        roseBtn.Visible = false
-        panel.Visible = true
-        tween(panel, 0.35, {GroupTransparency = 0, Position = panelPos})
-        tween(stroke, 0.35, {Transparency = 0})
-        tween(panelScale, 0.35, {Scale = fit}, Enum.EasingStyle.Back).Completed:Wait()
-        busy = false
-    end
-
-    close.Activated:Connect(closeUI)
-    roseBtn.Activated:Connect(function()
-        if not roseDragged then openUI() end
-    end)
-
-    UserInputService.InputBegan:Connect(function(input, gp)
-        if gp then return end
-        if input.KeyCode == Enum.KeyCode.RightShift then
-            if panel.Visible then closeUI() else openUI() end
-        end
-    end)
-
-    panel.Visible = false
-    panel.GroupTransparency = 1
-    panel.Position = LOWER
-    panelScale.Scale = 0.85 * fit
-    stroke.Transparency = 1
+    status.Text = failed == 0 and "Ready!" or "Loaded with errors"
+    task.wait(0.4)
+    anim(loaderScale, 0.25, {Scale = 1.1 * fit})
+    anim(loader, 0.25, {GroupTransparency = 1})
+    task.wait(0.25)
+    loader:Destroy()
+    if tabs[1] then showTab(tabs[1]) end
     openUI()
-
-    Notify("Doey hub", "Loaded · RoseUI · RightShift toggles menu", 5)
-    print("[Doey hub] loaded optimized · RoseUI · emoji tabs")
+    log("Doey hub ready · RightShift toggles")
 end
